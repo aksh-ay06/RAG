@@ -1,7 +1,7 @@
 from src.config import get_settings
 from src.db.interfaces.base import BaseDatabase
 from src.db.interfaces.postgresql import PostgreSQLDatabase, PostgreSQLSettings
-import src.models.paper  # noqa: F401 — registers Paper with Base.metadata before create_all
+from src.models.paper import PAPER_SCHEMA_PATCHES  # also registers Paper with Base.metadata before create_all
 
 
 def make_database() -> BaseDatabase:
@@ -16,4 +16,5 @@ def make_database() -> BaseDatabase:
 
     database = PostgreSQLDatabase(config=config)
     database.startup()
+    database.apply_schema_patches(PAPER_SCHEMA_PATCHES)
     return database

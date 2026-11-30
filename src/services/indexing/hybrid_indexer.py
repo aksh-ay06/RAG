@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, List, Optional
+from typing import Any, Dict, List
 
 from src.services.embeddings.jina_client import JinaEmbeddingsClient
 from src.services.opensearch.client import OpenSearchClient
@@ -8,6 +8,18 @@ from .text_chunker import TextChunker
 
 logger = logging.getLogger(__name__)
 
+EMBEDDING_MODEL = "jina-embeddings-v3"
+
+
+def _paper_stats(chunks_created: int = 0, chunks_indexed: int = 0, embeddings: int = 0, errors: int = 0, deleted: int = 0):
+    return {
+        "chunks_created": chunks_created,
+        "chunks_indexed": chunks_indexed,
+        "embeddings_generated": embeddings,
+        "errors": errors,
+        "stale_chunks_deleted": deleted,
+    }
+
 
 class HybridIndexingService:
     """Service for indexing papers with chunking and embeddings for hybrid search.
@@ -15,7 +27,13 @@ class HybridIndexingService:
     Orchestrates the process of:
     1. Chunking papers into overlapping segments
     2. Generating embeddings for each chunk
-    3. Indexing chunks with embeddings into OpenSearch
+    3. Writing chunks to OpenSearch under deterministic IDs (create or overwrite)
+    4. Deleting chunks left over from a previous version of the paper
+
+    Indexing a paper is idempotent: running it any number of times leaves exactly
+    the paper's current chunks in the index. Nothing is deleted until the new
+    chunks are fully written, so a failure (e.g. the embeddings API being down)
+    leaves the previously indexed version searchable instead of removing it.
     """
 
     def __init__(self, chunker: TextChunker, embeddings_client: JinaEmbeddingsClient, opensearch_client: OpenSearchClient):
@@ -35,14 +53,15 @@ class HybridIndexingService:
         """Index a single paper with chunking and embeddings.
 
         :param paper_data: Paper data from database
-        :returns: Dictionary with indexing statistics
+        :returns: Indexing statistics. ``errors == 0`` means the index now holds
+            exactly this version of the paper.
         """
         arxiv_id = paper_data.get("arxiv_id")
         paper_id = str(paper_data.get("id", ""))
 
         if not arxiv_id:
             logger.error("Paper missing arxiv_id")
-            return {"chunks_created": 0, "chunks_indexed": 0, "embeddings_generated": 0, "errors": 1}
+            return _paper_stats(errors=1)
 
         try:
             # Step 1: Chunk the paper using hybrid section-based approach
@@ -56,8 +75,17 @@ class HybridIndexingService:
             )
 
             if not chunks:
-                logger.warning(f"No chunks created for paper {arxiv_id}")
-                return {"chunks_created": 0, "chunks_indexed": 0, "embeddings_generated": 0, "errors": 0}
+                # Deliberately not clearing existing chunks: an empty result is more
+                # likely a parsing problem than a paper that should vanish from search.
+                logger.warning(f"No chunks created for paper {arxiv_id}; leaving any existing chunks in place")
+                return _paper_stats()
+
+            # Chunk IDs are derived from chunk_index, so indices must be unique
+            # within a paper or one chunk would silently overwrite another.
+            indices = [chunk.metadata.chunk_index for chunk in chunks]
+            if len(set(indices)) != len(indices):
+                logger.error(f"Duplicate chunk_index values for paper {arxiv_id}: {indices}")
+                return _paper_stats(chunks_created=len(chunks), errors=1)
 
             logger.info(f"Created {len(chunks)} chunks for paper {arxiv_id}")
 
@@ -70,56 +98,58 @@ class HybridIndexingService:
 
             if len(embeddings) != len(chunks):
                 logger.error(f"Embedding count mismatch: {len(embeddings)} != {len(chunks)}")
-                return {"chunks_created": len(chunks), "chunks_indexed": 0, "embeddings_generated": len(embeddings), "errors": 1}
+                return _paper_stats(chunks_created=len(chunks), embeddings=len(embeddings), errors=1)
 
-            # Step 3: Prepare chunks with embeddings for indexing
-            chunks_with_embeddings = []
-
-            for chunk, embedding in zip(chunks, embeddings):
-                # Prepare chunk data for OpenSearch
-                chunk_data = {
-                    "arxiv_id": chunk.arxiv_id,
-                    "paper_id": chunk.paper_id,
-                    "chunk_index": chunk.metadata.chunk_index,
-                    "chunk_text": chunk.text,
-                    "chunk_word_count": chunk.metadata.word_count,
-                    "start_char": chunk.metadata.start_char,
-                    "end_char": chunk.metadata.end_char,
-                    "section_title": chunk.metadata.section_title,
-                    "embedding_model": "jina-embeddings-v3",
-                    # Denormalized paper metadata for efficient search
-                    "title": paper_data.get("title", ""),
-                    "authors": ", ".join(paper_data.get("authors", []))
-                    if isinstance(paper_data.get("authors"), list)
-                    else paper_data.get("authors", ""),
-                    "abstract": paper_data.get("abstract", ""),
-                    "categories": paper_data.get("categories", []),
-                    "published_date": paper_data.get("published_date"),
-                }
-
-                chunks_with_embeddings.append({"chunk_data": chunk_data, "embedding": embedding})
-
-            # Step 4: Index chunks into OpenSearch
+            # Step 3: Write chunks (create or overwrite under deterministic IDs)
+            chunks_with_embeddings = [
+                {"chunk_data": self._chunk_document(chunk, paper_data), "embedding": embedding}
+                for chunk, embedding in zip(chunks, embeddings)
+            ]
             results = self.opensearch_client.bulk_index_chunks(chunks_with_embeddings)
 
-            logger.info(f"Indexed paper {arxiv_id}: {results['success']} chunks successful, {results['failed']} failed")
+            if results["failed"]:
+                # Partial write: keep old chunks; the paper stays pending and is retried.
+                logger.error(f"Indexed paper {arxiv_id} partially: {results['failed']} chunks failed")
+                return _paper_stats(len(chunks), results["success"], len(embeddings), errors=results["failed"])
 
-            return {
-                "chunks_created": len(chunks),
-                "chunks_indexed": results["success"],
-                "embeddings_generated": len(embeddings),
-                "errors": results["failed"],
-            }
+            # Step 4: Remove chunks from earlier versions of this paper
+            deleted = self.opensearch_client.delete_stale_paper_chunks(arxiv_id, keep_ids=results["ids"])
 
-        except Exception as e:
-            logger.error(f"Error indexing paper {arxiv_id}: {e}")
-            return {"chunks_created": 0, "chunks_indexed": 0, "embeddings_generated": 0, "errors": 1}
+            logger.info(f"Indexed paper {arxiv_id}: {results['success']} chunks written, {deleted} stale removed")
+            return _paper_stats(len(chunks), results["success"], len(embeddings), errors=0, deleted=deleted)
 
-    async def index_papers_batch(self, papers: List[Dict], replace_existing: bool = False) -> Dict[str, int]:
-        """Index multiple papers in batch.
+        except Exception:
+            logger.exception(f"Error indexing paper {arxiv_id}")
+            return _paper_stats(errors=1)
+
+    @staticmethod
+    def _chunk_document(chunk, paper_data: Dict) -> Dict[str, Any]:
+        """Build the OpenSearch document for a chunk, with denormalized paper metadata."""
+        authors = paper_data.get("authors", "")
+        return {
+            "arxiv_id": chunk.arxiv_id,
+            "paper_id": chunk.paper_id,
+            "chunk_index": chunk.metadata.chunk_index,
+            "chunk_text": chunk.text,
+            "chunk_word_count": chunk.metadata.word_count,
+            "start_char": chunk.metadata.start_char,
+            "end_char": chunk.metadata.end_char,
+            "section_title": chunk.metadata.section_title,
+            "embedding_model": EMBEDDING_MODEL,
+            # Denormalized paper metadata for efficient search
+            "title": paper_data.get("title", ""),
+            "authors": ", ".join(authors) if isinstance(authors, list) else authors,
+            "abstract": paper_data.get("abstract", ""),
+            "categories": paper_data.get("categories", []),
+            "published_date": paper_data.get("published_date"),
+        }
+
+    async def index_papers_batch(self, papers: List[Dict]) -> Dict[str, int]:
+        """Index multiple papers, then refresh the index once.
+
+        Safe to re-run: each paper's chunks are overwritten in place.
 
         :param papers: List of paper data
-        :param replace_existing: If True, delete existing chunks before indexing
         :returns: Aggregated statistics
         """
         total_stats = {
@@ -128,24 +158,20 @@ class HybridIndexingService:
             "total_chunks_indexed": 0,
             "total_embeddings_generated": 0,
             "total_errors": 0,
+            "total_stale_chunks_deleted": 0,
         }
 
         for paper in papers:
-            arxiv_id = paper.get("arxiv_id")
-
-            # Optionally delete existing chunks
-            if replace_existing and arxiv_id:
-                self.opensearch_client.delete_paper_chunks(arxiv_id)
-
-            # Index the paper
             stats = await self.index_paper(paper)
 
-            # Update totals
             total_stats["papers_processed"] += 1
             total_stats["total_chunks_created"] += stats["chunks_created"]
             total_stats["total_chunks_indexed"] += stats["chunks_indexed"]
             total_stats["total_embeddings_generated"] += stats["embeddings_generated"]
             total_stats["total_errors"] += stats["errors"]
+            total_stats["total_stale_chunks_deleted"] += stats["stale_chunks_deleted"]
+
+        self.refresh_index()
 
         logger.info(
             f"Batch indexing complete: {total_stats['papers_processed']} papers, "
@@ -155,16 +181,15 @@ class HybridIndexingService:
         return total_stats
 
     async def reindex_paper(self, arxiv_id: str, paper_data: Dict) -> Dict[str, int]:
-        """Reindex a paper by deleting old chunks and creating new ones.
-
-        :param arxiv_id: ArXiv ID of the paper
-        :param paper_data: Updated paper data
-        :returns: Indexing statistics
+        """Reindex a paper. Equivalent to ``index_paper``, which is idempotent and
+        removes chunks from the previous version only after the new ones are written.
         """
-        # Delete existing chunks
-        deleted = self.opensearch_client.delete_paper_chunks(arxiv_id)
-        if deleted:
-            logger.info(f"Deleted existing chunks for paper {arxiv_id}")
+        return await self.index_paper({**paper_data, "arxiv_id": arxiv_id})
 
-        # Index with new data
-        return await self.index_paper(paper_data)
+    def refresh_index(self) -> None:
+        """Make all writes visible to search. Failures are logged, not raised: the
+        data is already durable and OpenSearch refreshes periodically on its own."""
+        try:
+            self.opensearch_client.refresh_index()
+        except Exception:
+            logger.exception("Index refresh failed; writes will become visible on the next automatic refresh")

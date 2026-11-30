@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import List, Optional
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 from src.models.paper import Paper
 from src.schemas.arxiv.paper import PaperCreate
@@ -75,6 +75,41 @@ class PaperRepository:
             "processing_rate": (processed_papers / total_papers * 100) if total_papers > 0 else 0,
             "text_extraction_rate": (papers_with_text / processed_papers * 100) if processed_papers > 0 else 0,
         }
+
+    def get_papers_pending_index(self, limit: int = 100) -> List[Paper]:
+        """Papers whose current version is not in the search index yet.
+
+        Pending means never indexed, or changed since it was last indexed. Papers
+        that fail to index stay pending, so the next run retries them automatically.
+        """
+        stmt = (
+            select(Paper)
+            .where(or_(Paper.indexed_updated_at.is_(None), Paper.updated_at > Paper.indexed_updated_at))
+            .order_by(Paper.published_date.desc())
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
+
+    def mark_indexed(self, paper_id: UUID, indexed_version: datetime) -> bool:
+        """Record that the paper version with ``updated_at == indexed_version`` is indexed.
+
+        The update is conditional on the row still being at that version: if the
+        paper changed while it was being indexed, nothing is marked and it stays
+        pending, so the newer version is indexed on the next run (no lost update).
+
+        Does not commit; the caller owns the transaction.
+
+        :returns: True if the paper was marked, False if it changed in the meantime
+        """
+        stmt = (
+            update(Paper)
+            .where(Paper.id == paper_id, Paper.updated_at == indexed_version)
+            # Set updated_at to itself so the column's onupdate hook does not bump
+            # it, which would make the paper look changed again immediately.
+            .values(indexed_updated_at=indexed_version, updated_at=Paper.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return self.session.execute(stmt).rowcount == 1
 
     def update(self, paper: Paper) -> Paper:
         self.session.add(paper)
