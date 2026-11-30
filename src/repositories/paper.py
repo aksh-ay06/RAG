@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
@@ -22,6 +22,19 @@ class PaperRepository:
     def get_by_arxiv_id(self, arxiv_id: str) -> Optional[Paper]:
         stmt = select(Paper).where(Paper.arxiv_id == arxiv_id)
         return self.session.scalar(stmt)
+
+    def get_by_arxiv_ids(self, arxiv_ids: List[str]) -> Dict[str, Paper]:
+        """Look up many papers in one query, keyed by arxiv_id (missing IDs are absent)."""
+        if not arxiv_ids:
+            return {}
+        stmt = select(Paper).where(Paper.arxiv_id.in_(arxiv_ids))
+        return {paper.arxiv_id: paper for paper in self.session.scalars(stmt)}
+
+    def add_new(self, papers: List[PaperCreate]) -> List[Paper]:
+        """Stage new papers for insertion. Does not commit; the caller owns the transaction."""
+        db_papers = [Paper(**paper.model_dump()) for paper in papers]
+        self.session.add_all(db_papers)
+        return db_papers
 
     def get_by_id(self, paper_id: UUID) -> Optional[Paper]:
         stmt = select(Paper).where(Paper.id == paper_id)

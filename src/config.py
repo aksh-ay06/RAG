@@ -39,6 +39,18 @@ class ArxivSettings(BaseConfigSettings):
     max_concurrent_downloads: int = 5
     max_concurrent_parsing: int = 1
 
+    # Rolling-window ingestion (Airflow DAG)
+    # Days re-scanned before the last successful run. arXiv only exposes papers once
+    # announced (Sun-Thu 20:00 ET), and papers submitted after the daily cutoff are
+    # announced a day later, so a submission date must be queried again after its
+    # stragglers appear. The overlap also absorbs timezone differences.
+    fetch_overlap_days: int = 3
+    page_size: int = 200  # Results per arXiv API request when paginating a window
+    max_window_papers: int = 5000  # Safety cap on metadata fetched per run
+    # PDFs downloaded and parsed per run. Metadata for every paper in the window is
+    # stored regardless; unparsed papers form a backlog drained newest-first.
+    max_pdfs_per_run: int = 50
+
     namespaces: dict = {
         "atom": "http://www.w3.org/2005/Atom",
         "opensearch": "http://a9.com/-/spec/opensearch/1.1/",

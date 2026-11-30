@@ -147,6 +147,89 @@ class MetadataFetcher:
             results["errors"].append(f"Pipeline error: {str(e)}")
             raise PipelineException(f"Pipeline execution failed: {e}") from e
 
+    async def ingest_window(
+        self,
+        from_dt: datetime,
+        to_dt: datetime,
+        db_session: Session,
+        max_pdfs: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Ingest every paper submitted in a time window, then drain the PDF backlog.
+
+        Designed to be run repeatedly over overlapping windows (at-least-once):
+        1. Fetch all papers in the window (paginated) and store metadata for the ones
+           not seen before. Known papers are skipped, so re-scanning a window costs
+           only API calls, not downloads, parsing, or re-embedding.
+        2. Download and parse up to ``max_pdfs`` papers that have no parsed PDF yet,
+           newest first, from the whole table rather than only this window. Papers
+           not reached this run stay in the backlog for the next one.
+
+        :returns: Ingestion statistics
+        """
+        max_pdfs = self.settings.arxiv.max_pdfs_per_run if max_pdfs is None else max_pdfs
+        started = datetime.now()
+        repo = PaperRepository(db_session)
+
+        # Step 1: metadata for every paper in the window
+        papers, api_total = await self.arxiv_client.fetch_papers_in_window(from_dt, to_dt)
+        known = repo.get_by_arxiv_ids([paper.arxiv_id for paper in papers])
+        new_papers = [paper for paper in papers if paper.arxiv_id not in known]
+        repo.add_new([self._metadata_only(paper) for paper in new_papers])
+        db_session.commit()
+        logger.info(f"Window has {len(papers)} papers ({api_total} reported): {len(new_papers)} new, {len(known)} already stored")
+
+        # Step 2: PDF backlog, bounded per run
+        backlog = [self._to_arxiv_paper(row) for row in repo.get_unprocessed_papers(limit=max_pdfs)] if max_pdfs else []
+        pdf_results = {"downloaded": 0, "parsed": 0, "parsed_papers": {}, "errors": []}
+        papers_stored = 0
+        if backlog:
+            pdf_results = await self._process_pdfs_batch(backlog)
+            parsed = pdf_results["parsed_papers"]
+            # Only write papers that parsed: failures are left untouched (no updated_at
+            # bump, so no pointless re-index) and stay in the backlog to be retried.
+            papers_stored = self._store_papers_to_db([p for p in backlog if p.arxiv_id in parsed], parsed, db_session)
+
+        return {
+            "window_from": from_dt.isoformat(),
+            "window_to": to_dt.isoformat(),
+            "papers_fetched": len(papers),
+            "api_total": api_total,
+            "papers_new": len(new_papers),
+            "pdfs_attempted": len(backlog),
+            "pdfs_downloaded": pdf_results["downloaded"],
+            "pdfs_parsed": pdf_results["parsed"],
+            "papers_stored": papers_stored,
+            "errors": pdf_results["errors"],
+            "processing_time": (datetime.now() - started).total_seconds(),
+        }
+
+    @staticmethod
+    def _metadata_only(paper: ArxivPaper) -> PaperCreate:
+        published_date = date_parser.parse(paper.published_date) if isinstance(paper.published_date, str) else paper.published_date
+        return PaperCreate(
+            arxiv_id=paper.arxiv_id,
+            title=paper.title,
+            authors=paper.authors,
+            abstract=paper.abstract,
+            categories=paper.categories,
+            published_date=published_date,
+            pdf_url=paper.pdf_url,
+            pdf_processed=False,
+        )
+
+    @staticmethod
+    def _to_arxiv_paper(row) -> ArxivPaper:
+        """Rebuild the arXiv API shape from a stored paper, for the download/parse pipeline."""
+        return ArxivPaper(
+            arxiv_id=row.arxiv_id,
+            title=row.title,
+            authors=row.authors,
+            abstract=row.abstract,
+            categories=row.categories,
+            published_date=row.published_date.isoformat(),
+            pdf_url=row.pdf_url,
+        )
+
     async def _process_pdfs_batch(self, papers: List[ArxivPaper]) -> Dict[str, Any]:
         """
         Process PDFs for a batch of papers with async concurrency.
