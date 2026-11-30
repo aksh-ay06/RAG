@@ -329,3 +329,45 @@ async def test_cache_failure_does_not_break_request(base_payload):
     resp = await post_ask(app, base_payload)
 
     assert resp.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# Tests: history must reach the LLM (regression)
+# ---------------------------------------------------------------------------
+
+
+async def test_session_history_is_passed_to_llm(base_payload):
+    """History loaded for a session must be forwarded to the LLM call, not only
+    used for the traced prompt."""
+    history = [
+        {"role": "user", "content": "What is attention?"},
+        {"role": "assistant", "content": "A mechanism for weighting inputs."},
+    ]
+    cache = make_fake_cache()
+    cache.get_session_history.return_value = history
+    ollama = make_fake_ollama()
+    app = make_app(
+        opensearch=make_fake_opensearch(),
+        embeddings=make_fake_embeddings(),
+        ollama=ollama,
+        langfuse_tracer=make_fake_langfuse(),
+        cache=cache,
+    )
+    await post_ask(app, {**base_payload, "query": "How does it scale?", "session_id": "s1"})
+
+    ollama.generate_rag_answer.assert_awaited_once()
+    assert ollama.generate_rag_answer.call_args.kwargs["history"] == history
+
+
+async def test_stateless_request_sends_no_history_to_llm(base_payload):
+    ollama = make_fake_ollama()
+    app = make_app(
+        opensearch=make_fake_opensearch(),
+        embeddings=make_fake_embeddings(),
+        ollama=ollama,
+        langfuse_tracer=make_fake_langfuse(),
+        cache=make_fake_cache(),
+    )
+    await post_ask(app, base_payload)
+
+    assert ollama.generate_rag_answer.call_args.kwargs["history"] is None
