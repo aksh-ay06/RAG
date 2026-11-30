@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Column, DateTime, String, Text
+from sqlalchemy import JSON, Boolean, Column, DateTime, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from src.db.interfaces.postgresql import Base
 
@@ -34,16 +34,26 @@ class Paper(Base):
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
-    # Search index watermark: the ``updated_at`` of the row version last written to
-    # OpenSearch. NULL means never indexed. The paper needs (re)indexing whenever
-    # ``updated_at`` moves past it. Storing the row's own version, rather than a
-    # wall-clock time, avoids comparing clocks or mixing naive and aware datetimes.
-    indexed_updated_at = Column(DateTime, nullable=True)
+    # Row version, incremented by SQLAlchemy on every ORM UPDATE that changes the row
+    # (see __mapper_args__). Used instead of updated_at to detect changes: wall
+    # clocks have coarse resolution (two writes can share a timestamp) and can jump
+    # backwards, so timestamps cannot reliably order versions of a row.
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+
+    # Search index watermark: the ``version`` last written to OpenSearch. NULL means
+    # never indexed. The paper needs (re)indexing whenever ``version`` differs.
+    indexed_version = Column(Integer, nullable=True)
+
+    # version_id_col also makes ORM updates optimistic: an UPDATE that finds the row
+    # at a different version than it loaded raises StaleDataError instead of
+    # silently overwriting a concurrent change.
+    __mapper_args__ = {"version_id_col": version}
 
 
 # Idempotent DDL for columns added after the table was first created.
 # Base.metadata.create_all only creates missing tables, never missing columns.
 # Replace with Alembic migrations once schema changes become more frequent.
 PAPER_SCHEMA_PATCHES = [
-    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS indexed_updated_at TIMESTAMP",
+    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS indexed_version INTEGER",
 ]

@@ -3,9 +3,10 @@ import logging
 import os
 import time
 import xml.etree.ElementTree as ET
+from datetime import datetime
 from functools import cached_property
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 import httpx
@@ -14,6 +15,8 @@ from src.exceptions import ArxivAPIException, ArxivAPITimeoutError, ArxivParseEr
 from src.schemas.arxiv.paper import ArxivPaper
 
 logger = logging.getLogger(__name__)
+
+_MAX_EMPTY_PAGE_RETRIES = 2
 
 
 class ArxivClient:
@@ -208,6 +211,107 @@ class ArxivClient:
         except Exception as e:
             logger.error(f"Failed to fetch papers from arXiv: {e}")
             raise ArxivAPIException(f"Unexpected error fetching papers from arXiv: {e}")
+
+    async def fetch_papers_in_window(
+        self,
+        from_dt: datetime,
+        to_dt: datetime,
+        page_size: Optional[int] = None,
+        max_papers: Optional[int] = None,
+    ) -> Tuple[List[ArxivPaper], int]:
+        """Fetch every paper in the configured category submitted within a time window.
+
+        Pages through the results until the API's ``totalResults`` is reached, rather
+        than stopping after one page. Results are sorted by submission date ascending
+        so that pages are stable while paging.
+
+        :param from_dt: Window start (UTC)
+        :param to_dt: Window end (UTC)
+        :param page_size: Results per request (defaults to settings.page_size)
+        :param max_papers: Safety cap on papers returned (defaults to settings.max_window_papers)
+        :returns: (unique papers fetched, total reported by the API)
+        """
+        page_size = min(page_size or self._settings.page_size, 2000)
+        max_papers = max_papers or self._settings.max_window_papers
+        search_query = (
+            f"cat:{self.search_category} AND "
+            f"submittedDate:[{from_dt.strftime('%Y%m%d%H%M')}+TO+{to_dt.strftime('%Y%m%d%H%M')}]"
+        )
+
+        papers: Dict[str, ArxivPaper] = {}
+        total = 0
+        start = 0
+        empty_page_retries = 0
+
+        while True:
+            params = {
+                "search_query": search_query,
+                "start": start,
+                "max_results": page_size,
+                "sortBy": "submittedDate",
+                "sortOrder": "ascending",
+            }
+            xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]')}")
+            page = self._parse_response(xml_data)
+            total = self._parse_total_results(xml_data)
+
+            if not page:
+                # The arXiv API intermittently returns an empty page before the end
+                # of the results; retry before concluding the window is exhausted.
+                if start < total and empty_page_retries < _MAX_EMPTY_PAGE_RETRIES:
+                    empty_page_retries += 1
+                    logger.warning(f"Empty arXiv page at start={start} of {total}; retrying")
+                    continue
+                break
+
+            empty_page_retries = 0
+            for paper in page:
+                papers.setdefault(paper.arxiv_id, paper)
+            start += len(page)
+
+            if start >= total:
+                break
+            if len(papers) >= max_papers:
+                logger.warning(
+                    f"Stopped after {len(papers)} papers (cap {max_papers}) of {total} in window "
+                    f"{from_dt:%Y-%m-%d %H:%M} to {to_dt:%Y-%m-%d %H:%M}; the rest are not ingested this run"
+                )
+                break
+
+        if len(papers) < total:
+            logger.warning(f"Fetched {len(papers)} of {total} papers reported by arXiv for the window")
+        else:
+            logger.info(f"Fetched all {total} papers in window {from_dt:%Y-%m-%d %H:%M} to {to_dt:%Y-%m-%d %H:%M}")
+
+        return list(papers.values()), total
+
+    async def _rate_limited_get(self, url: str) -> str:
+        """GET ``url`` respecting the arXiv rate limit, mapping errors to arXiv exceptions."""
+        if self._last_request_time is not None:
+            time_since_last = time.time() - self._last_request_time
+            if time_since_last < self.rate_limit_delay:
+                await asyncio.sleep(self.rate_limit_delay - time_since_last)
+        self._last_request_time = time.time()
+
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                response = await client.get(url)
+                response.raise_for_status()
+                return response.text
+        except httpx.TimeoutException as e:
+            raise ArxivAPITimeoutError(f"arXiv API request timed out: {e}") from e
+        except httpx.HTTPStatusError as e:
+            raise ArxivAPIException(f"arXiv API returned error {e.response.status_code}: {e}") from e
+        except httpx.HTTPError as e:
+            raise ArxivAPIException(f"arXiv API request failed: {e}") from e
+
+    def _parse_total_results(self, xml_data: str) -> int:
+        """Read ``opensearch:totalResults`` from an arXiv API response (0 if absent)."""
+        try:
+            elem = ET.fromstring(xml_data).find("opensearch:totalResults", self.namespaces)
+            return int(elem.text) if elem is not None and elem.text else 0
+        except (ET.ParseError, ValueError) as e:
+            raise ArxivParseError(f"Failed to read totalResults from arXiv response: {e}") from e
 
     async def fetch_paper_by_id(self, arxiv_id: str) -> Optional[ArxivPaper]:
         """

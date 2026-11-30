@@ -1,72 +1,65 @@
 import asyncio
 import logging
-from datetime import datetime, timedelta
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
 
 from .common import get_cached_services
 
 logger = logging.getLogger(__name__)
 
 
-async def run_paper_ingestion_pipeline(
-    target_date: str,
-    process_pdfs: bool = True,
-) -> dict:
-    """Async wrapper for the paper ingestion pipeline.
+def compute_fetch_window(context: dict, overlap_days: int, now: Optional[datetime] = None) -> Tuple[datetime, datetime]:
+    """Submission-date window to scan this run, in UTC.
 
-    :param target_date: Date to fetch papers for (YYYYMMDD format)
-    :param process_pdfs: Whether to download and process PDFs
-    :returns: Dictionary with ingestion statistics
+    The window ends at this run's data interval end and starts ``overlap_days``
+    before the last *successful* run's interval start. Re-scanning that overlap is
+    what makes ingestion complete:
+    - arXiv only exposes papers once announced (Sun-Thu 20:00 ET), and papers
+      submitted after the daily cutoff are announced a day later, so a submission
+      date has to be queried again after its stragglers are published;
+    - Friday and Saturday submissions are announced on Sunday and Monday nights,
+      and are covered because the window spans them rather than single days;
+    - if runs fail or the DAG is paused, the window grows to cover the gap.
+    Re-fetching known papers is cheap: they are skipped before any PDF work.
     """
-    arxiv_client, _, database, metadata_fetcher, _ = get_cached_services()
+    now = now or datetime.now(timezone.utc)
+    window_end = context.get("data_interval_end") or now
+    anchor = context.get("prev_data_interval_start_success") or context.get("data_interval_start") or window_end - timedelta(days=1)
+    return anchor - timedelta(days=overlap_days), window_end
 
-    max_results = arxiv_client.max_results
-    logger.info(f"Using default max_results from config: {max_results}")
+
+async def run_paper_ingestion_pipeline(from_dt: datetime, to_dt: datetime) -> dict:
+    """Ingest papers submitted in [from_dt, to_dt] and drain part of the PDF backlog."""
+    _, _, database, metadata_fetcher, _ = get_cached_services()
 
     with database.get_session() as session:
-        return await metadata_fetcher.fetch_and_process_papers(
-            max_results=max_results,
-            from_date=target_date,
-            to_date=target_date,
-            process_pdfs=process_pdfs,
-            store_to_db=True,
-            db_session=session,
-        )
+        return await metadata_fetcher.ingest_window(from_dt=from_dt, to_dt=to_dt, db_session=session)
 
 
 def fetch_daily_papers(**context):
-    """Fetch daily papers from arXiv and store in PostgreSQL.
+    """Fetch recent arXiv papers and store them in PostgreSQL.
 
     This task:
-    1. Determines the target date (defaults to yesterday)
-    2. Fetches papers from arXiv API
-    3. Downloads and processes PDFs using Docling
-    4. Stores metadata and parsed content in PostgreSQL
+    1. Computes a rolling submission-date window (see ``compute_fetch_window``)
+    2. Fetches every paper in it from the arXiv API (paginated)
+    3. Stores metadata for papers not seen before
+    4. Downloads and parses a bounded batch of unparsed PDFs with Docling
 
     Note: OpenSearch indexing is handled by a separate dedicated task
     """
-    logger.info("Starting daily paper fetching task")
+    arxiv_client, _, _, metadata_fetcher, _ = get_cached_services()
+    from_dt, to_dt = compute_fetch_window(context, overlap_days=metadata_fetcher.settings.arxiv.fetch_overlap_days)
+    logger.info(f"Fetching {arxiv_client.search_category} papers submitted {from_dt:%Y-%m-%d %H:%M} to {to_dt:%Y-%m-%d %H:%M} UTC")
 
-    execution_date = context.get("execution_date")
-    if execution_date:
-        target_dt = execution_date - timedelta(days=1)
-        target_date = target_dt.strftime("%Y%m%d")
-    else:
-        yesterday = datetime.now() - timedelta(days=1)
-        target_date = yesterday.strftime("%Y%m%d")
+    results = asyncio.run(run_paper_ingestion_pipeline(from_dt, to_dt))
 
-    logger.info(f"Fetching papers for date: {target_date}")
-
-    results = asyncio.run(
-        run_paper_ingestion_pipeline(
-            target_date=target_date,
-            process_pdfs=True,
-        )
+    logger.info(
+        f"Fetch complete: {results['papers_fetched']}/{results['api_total']} papers in window, "
+        f"{results['papers_new']} new, {results['pdfs_parsed']}/{results['pdfs_attempted']} PDFs parsed"
     )
 
-    logger.info(f"Daily fetch complete: {results['papers_fetched']} papers for {target_date}")
-
-    results["date"] = target_date
+    # Kept for the daily report, which reads "date"
+    results["date"] = f"{from_dt:%Y-%m-%d} to {to_dt:%Y-%m-%d}"
     ti = context.get("ti")
     if ti:
         ti.xcom_push(key="fetch_results", value=results)
