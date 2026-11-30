@@ -104,6 +104,9 @@ class OpenSearchSettings(BaseConfigSettings):
     # Hybrid search settings
     rrf_pipeline_name: str = "hybrid-rrf-pipeline"
     hybrid_search_size_multiplier: int = 2  # Get k*multiplier for better recall
+    # Candidates each hybrid subquery retrieves before RRF fusion. Must be constant
+    # across pages of the same query; caps how deep hybrid results can be paginated.
+    hybrid_pagination_depth: int = 100
 
 
 class LangfuseSettings(BaseConfigSettings):

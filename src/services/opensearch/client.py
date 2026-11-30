@@ -205,7 +205,12 @@ class OpenSearchClient:
 
             # Use native OpenSearch hybrid search with RRF pipeline
             return self._search_hybrid_native(
-                query=query, query_embedding=query_embedding, size=size, categories=categories, min_score=min_score
+                query=query,
+                query_embedding=query_embedding,
+                size=size,
+                from_=from_,
+                categories=categories,
+                min_score=min_score,
             )
 
         except Exception as e:
@@ -244,20 +249,45 @@ class OpenSearchClient:
         return results
 
     def _search_hybrid_native(
-        self, query: str, query_embedding: List[float], size: int, categories: Optional[List[str]], min_score: float
+        self,
+        query: str,
+        query_embedding: List[float],
+        size: int,
+        categories: Optional[List[str]],
+        min_score: float,
+        from_: int = 0,
     ) -> Dict[str, Any]:
-        """Native OpenSearch hybrid search with RRF pipeline."""
+        """Native OpenSearch hybrid search with RRF pipeline.
+
+        Pagination uses the hybrid query's ``pagination_depth`` (OpenSearch >= 2.19):
+        each subquery retrieves ``pagination_depth`` candidates, RRF fuses them, and
+        ``from``/``size`` slice the fused ranking. OpenSearch requires the depth to be
+        identical for every page of the same query, otherwise the fused ranking (and
+        so page boundaries) shifts between requests. It is therefore a fixed setting,
+        and results beyond it are not reachable.
+        """
+        candidate_depth = self.settings.opensearch.hybrid_pagination_depth
+        if from_ >= candidate_depth:
+            logger.info(f"Hybrid search offset {from_} is beyond pagination depth {candidate_depth}; returning no hits")
+            return {"total": 0, "hits": []}
+
         builder = QueryBuilder(
-            query=query, size=size * 2, from_=0, categories=categories, latest_papers=False, search_chunks=True
+            query=query, size=candidate_depth, from_=0, categories=categories, latest_papers=False, search_chunks=True
         )
         bm25_search_body = builder.build()
 
         bm25_query = bm25_search_body["query"]
 
-        hybrid_query = {"hybrid": {"queries": [bm25_query, {"knn": {"embedding": {"vector": query_embedding, "k": size * 2}}}]}}
+        hybrid_query = {
+            "hybrid": {
+                "queries": [bm25_query, {"knn": {"embedding": {"vector": query_embedding, "k": candidate_depth}}}],
+                "pagination_depth": candidate_depth,
+            }
+        }
 
         search_body = {
             "size": size,
+            "from": from_,
             "query": hybrid_query,
             "_source": bm25_search_body["_source"],
             "highlight": bm25_search_body["highlight"],
@@ -283,8 +313,14 @@ class OpenSearchClient:
 
             results["hits"].append(chunk)
 
-        results["total"] = len(results["hits"])
-        logger.info(f"Native hybrid search for '{query[:50]}...' returned {results['total']} results")
+        # Report total matches across all pages (as BM25 does), not the size of this
+        # page, so clients can paginate. Capped at the depth that is actually reachable.
+        # Note: min_score is applied per page above, so total is an upper bound when it is set.
+        results["total"] = min(results["total"], candidate_depth)
+        logger.info(
+            f"Native hybrid search for '{query[:50]}...' returned {len(results['hits'])} hits "
+            f"(from={from_}, total={results['total']})"
+        )
         return results
 
     def search_chunks_hybrid(
@@ -294,10 +330,16 @@ class OpenSearchClient:
         size: int = 10,
         categories: Optional[List[str]] = None,
         min_score: float = 0.0,
+        from_: int = 0,
     ) -> Dict[str, Any]:
         """Hybrid search combining BM25 and vector similarity using native RRF."""
         return self._search_hybrid_native(
-            query=query, query_embedding=query_embedding, size=size, categories=categories, min_score=min_score
+            query=query,
+            query_embedding=query_embedding,
+            size=size,
+            from_=from_,
+            categories=categories,
+            min_score=min_score,
         )
 
     def index_chunk(self, chunk_data: Dict[str, Any], embedding: List[float]) -> bool:
