@@ -1,6 +1,6 @@
 import logging
 from contextlib import contextmanager
-from typing import Generator, Optional
+from typing import Generator, List, Optional
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import Engine
@@ -72,6 +72,15 @@ class PostgreSQLDatabase(BaseDatabase):
         except Exception as e:
             logger.error(f"Failed to initialize PostgreSQL database: {e}")
             raise
+
+    def apply_schema_patches(self, statements: List[str]) -> None:
+        """Run idempotent DDL statements (e.g. ``ADD COLUMN IF NOT EXISTS``) in one transaction."""
+        if not self.engine:
+            raise RuntimeError("Database not initialized. Call startup() first.")
+        with self.engine.begin() as conn:
+            for statement in statements:
+                conn.execute(text(statement))
+        logger.info(f"Applied {len(statements)} schema patch(es)")
 
     def teardown(self) -> None:
         """Close the database connection."""

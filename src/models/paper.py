@@ -33,3 +33,17 @@ class Paper(Base):
     # Timestamps
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    # Search index watermark: the ``updated_at`` of the row version last written to
+    # OpenSearch. NULL means never indexed. The paper needs (re)indexing whenever
+    # ``updated_at`` moves past it. Storing the row's own version, rather than a
+    # wall-clock time, avoids comparing clocks or mixing naive and aware datetimes.
+    indexed_updated_at = Column(DateTime, nullable=True)
+
+
+# Idempotent DDL for columns added after the table was first created.
+# Base.metadata.create_all only creates missing tables, never missing columns.
+# Replace with Alembic migrations once schema changes become more frequent.
+PAPER_SCHEMA_PATCHES = [
+    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS indexed_updated_at TIMESTAMP",
+]
