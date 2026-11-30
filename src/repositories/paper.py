@@ -84,18 +84,21 @@ class PaperRepository:
         """
         stmt = (
             select(Paper)
-            .where(or_(Paper.indexed_updated_at.is_(None), Paper.updated_at > Paper.indexed_updated_at))
+            .where(or_(Paper.indexed_version.is_(None), Paper.version != Paper.indexed_version))
             .order_by(Paper.published_date.desc())
             .limit(limit)
         )
         return list(self.session.scalars(stmt))
 
-    def mark_indexed(self, paper_id: UUID, indexed_version: datetime) -> bool:
-        """Record that the paper version with ``updated_at == indexed_version`` is indexed.
+    def mark_indexed(self, paper_id: UUID, indexed_version: int) -> bool:
+        """Record that ``version == indexed_version`` of the paper is indexed.
 
         The update is conditional on the row still being at that version: if the
         paper changed while it was being indexed, nothing is marked and it stays
         pending, so the newer version is indexed on the next run (no lost update).
+
+        This is a bulk UPDATE, so it does not increment ``version`` itself; recording
+        that a version was indexed is not a change to the paper.
 
         Does not commit; the caller owns the transaction.
 
@@ -103,10 +106,10 @@ class PaperRepository:
         """
         stmt = (
             update(Paper)
-            .where(Paper.id == paper_id, Paper.updated_at == indexed_version)
-            # Set updated_at to itself so the column's onupdate hook does not bump
-            # it, which would make the paper look changed again immediately.
-            .values(indexed_updated_at=indexed_version, updated_at=Paper.updated_at)
+            .where(Paper.id == paper_id, Paper.version == indexed_version)
+            # Keep updated_at as is: the column's onupdate hook would otherwise
+            # record bookkeeping as if the paper's content had changed.
+            .values(indexed_version=indexed_version, updated_at=Paper.updated_at)
             .execution_options(synchronize_session=False)
         )
         return self.session.execute(stmt).rowcount == 1

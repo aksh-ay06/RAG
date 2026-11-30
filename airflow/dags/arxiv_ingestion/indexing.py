@@ -61,7 +61,7 @@ async def index_pending_papers(session, indexing_service, limit: int = MAX_PAPER
 
     try:
         for paper in papers:
-            indexed_version = paper.updated_at  # the version we are about to index
+            indexed_version = paper.version  # the version we are about to index
             result = await indexing_service.index_paper(_paper_to_index_doc(paper))
 
             stats["papers_processed"] += 1
@@ -92,7 +92,7 @@ def index_papers_hybrid(**context):
 
     Postgres is the source of truth; the OpenSearch index is derived from it. This
     task indexes every paper whose current version is not yet in the index (see
-    ``Paper.indexed_updated_at``), independent of which papers the fetch task
+    ``Paper.indexed_version``), independent of which papers the fetch task
     touched, so papers that failed in earlier runs are retried automatically.
 
     Steps per paper: chunk (600 words, 100 overlap), embed with Jina AI, write

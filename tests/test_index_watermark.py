@@ -1,10 +1,10 @@
-"""The indexed_updated_at watermark decides which papers get (re)indexed.
+"""The indexed_version watermark decides which papers get (re)indexed.
 
 Runs the real repository and Airflow task logic against in-memory SQLite.
 """
 
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -52,7 +52,7 @@ def pending_ids(session) -> set[str]:
 
 
 def edit(session, paper: Paper) -> None:
-    """Change the paper the way an upsert does, bumping updated_at via onupdate."""
+    """Change the paper the way an upsert does (an ORM UPDATE, which bumps version)."""
     paper.title = paper.title + " (revised)"
     session.commit()
 
@@ -71,26 +71,36 @@ def test_new_paper_is_pending(session):
 def test_marked_paper_is_no_longer_pending(session):
     paper = add_paper(session, "p1")
 
-    assert PaperRepository(session).mark_indexed(paper.id, paper.updated_at)
+    assert PaperRepository(session).mark_indexed(paper.id, paper.version)
     session.commit()
 
     assert pending_ids(session) == set()
 
 
-def test_marking_does_not_bump_updated_at(session):
+def test_marking_does_not_change_version_or_updated_at(session):
     paper = add_paper(session, "p1")
-    version = paper.updated_at
+    version, updated_at = paper.version, paper.updated_at
 
     PaperRepository(session).mark_indexed(paper.id, version)
     session.commit()
     session.refresh(paper)
 
-    assert paper.updated_at == version
+    assert (paper.version, paper.updated_at) == (version, updated_at)
+
+
+def test_every_update_increments_version(session):
+    paper = add_paper(session, "p1")
+    first = paper.version
+
+    edit(session, paper)
+    edit(session, paper)
+
+    assert paper.version == first + 2
 
 
 def test_updated_paper_becomes_pending_again(session):
     paper = add_paper(session, "p1")
-    PaperRepository(session).mark_indexed(paper.id, paper.updated_at)
+    PaperRepository(session).mark_indexed(paper.id, paper.version)
     session.commit()
 
     edit(session, paper)
@@ -98,12 +108,27 @@ def test_updated_paper_becomes_pending_again(session):
     assert pending_ids(session) == {"p1"}
 
 
+def test_update_within_same_clock_tick_is_still_detected(session):
+    """Regression: with an updated_at watermark, an insert and an update that share
+    a timestamp (wall clocks tick in ~1-15 ms steps) looked like the same version,
+    so the newer content was never re-indexed."""
+    paper = add_paper(session, "p1")
+    indexed_version, frozen_time = paper.version, paper.updated_at
+    PaperRepository(session).mark_indexed(paper.id, indexed_version)
+    session.commit()
+
+    paper.title = "revised in the same clock tick"
+    paper.updated_at = frozen_time  # simulate a timestamp collision
+    session.commit()
+
+    assert pending_ids(session) == {"p1"}
+
+
 def test_change_during_indexing_is_not_lost(session):
     """If the paper changes after we read it, marking the old version must fail."""
     paper = add_paper(session, "p1")
-    version_being_indexed = paper.updated_at
-    paper.updated_at = version_being_indexed + timedelta(seconds=1)  # concurrent update lands
-    session.commit()
+    version_being_indexed = paper.version
+    edit(session, paper)  # concurrent update lands while indexing
 
     marked = PaperRepository(session).mark_indexed(paper.id, version_being_indexed)
     session.commit()
