@@ -2,9 +2,10 @@ from typing import Dict, List
 
 from pydantic import BaseModel
 
+
 class JinaEmbeddingRequest(BaseModel):
     model: str = "jina-embeddings-v3"
-    task: str = "retrival.passage"
+    task: str = "retrieval.passage"
     dimensions: int = 1024
     late_chunking: bool = False
     embedding_type: str = "float"

@@ -2,6 +2,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+
 class ChunkMetadata(BaseModel):
     chunk_index: int
     start_char: int
