@@ -1,71 +1,86 @@
+import asyncio
+import logging
+from typing import Awaitable, Callable
+
 from fastapi import APIRouter
 from sqlalchemy import text
 
-from ..dependencies import DatabaseDep, OpenSearchDep, SettingsDep
+from ..dependencies import CacheDep, DatabaseDep, OllamaDep, OpenSearchDep, SettingsDep
 from ..schemas.api.health import HealthResponse, ServiceStatus
-from ..services.ollama import OllamaClient
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# Each dependency check must finish well inside the container health probe's 10 s.
+CHECK_TIMEOUT_SECONDS = 5.0
+
+
+async def _check(name: str, check: Callable[[], Awaitable[ServiceStatus]]) -> ServiceStatus:
+    try:
+        return await asyncio.wait_for(check(), timeout=CHECK_TIMEOUT_SECONDS)
+    except asyncio.TimeoutError:
+        return ServiceStatus(status="unhealthy", message=f"No response within {CHECK_TIMEOUT_SECONDS:.0f}s")
+    except Exception as e:
+        logger.warning(f"Health check for {name} failed: {e}")
+        return ServiceStatus(status="unhealthy", message=str(e))
+
 
 @router.get("/health", response_model=HealthResponse, tags=["Health"])
-async def health_check(settings: SettingsDep, database: DatabaseDep, opensearch_client: OpenSearchDep) -> HealthResponse:
-    """Comprehensive health check endpoint for monitoring and load balancer probes.
+async def health_check(
+    settings: SettingsDep,
+    database: DatabaseDep,
+    opensearch_client: OpenSearchDep,
+    ollama_client: OllamaDep,
+    cache_client: CacheDep,
+) -> HealthResponse:
+    """Dependency health for monitoring and load balancer probes.
 
-    :returns: Service health status with version and connectivity checks
-    :rtype: HealthResponse
+    Checks run concurrently, each with its own timeout, and the synchronous
+    database and OpenSearch calls run in worker threads so a hung dependency
+    cannot block the event loop or the probe.
     """
-    services = {}
-    overall_status = "ok"
 
-    def _check_service(name: str, check_func, *args, **kwargs):
-        """Helper to standardize service health checks."""
-        try:
-            if kwargs.get("is_async"):
-                # Handle async functions separately in the calling code
-                return check_func(*args)
-            result = check_func(*args)
-            services[name] = result
-            if result.status != "healthy":
-                nonlocal overall_status
-                overall_status = "degraded"
-        except Exception as e:
-            services[name] = ServiceStatus(status="unhealthy", message=str(e))
-            overall_status = "degraded"
+    async def database_status() -> ServiceStatus:
+        def ping_database():
+            with database.get_session() as session:
+                session.execute(text("SELECT 1"))
 
-    # Database check
-    def _check_database():
-        with database.get_session() as session:
-            session.execute(text("SELECT 1"))
+        await asyncio.to_thread(ping_database)
         return ServiceStatus(status="healthy", message="Connected successfully")
 
-    # OpenSearch check
-    def _check_opensearch():
-        if not opensearch_client.health_check():
+    async def opensearch_status() -> ServiceStatus:
+        if not await asyncio.to_thread(opensearch_client.health_check):
             return ServiceStatus(status="unhealthy", message="Not responding")
-        stats = opensearch_client.get_index_stats()
+        stats = await asyncio.to_thread(opensearch_client.get_index_stats)
         return ServiceStatus(
             status="healthy",
             message=f"Index '{stats.get('index_name', 'unknown')}' with {stats.get('document_count', 0)} documents",
         )
 
-    # Run synchronous checks
-    _check_service("database", _check_database)
-    _check_service("opensearch", _check_opensearch)
+    async def ollama_status() -> ServiceStatus:
+        health = await ollama_client.health_check()
+        return ServiceStatus(status=health["status"], message=health["message"])
 
-    # Handle Ollama async check separately
-    try:
-        ollama_client = OllamaClient(settings)
-        ollama_health = await ollama_client.health_check()
-        services["ollama"] = ServiceStatus(status=ollama_health["status"], message=ollama_health["message"])
-        if ollama_health["status"] != "healthy":
-            overall_status = "degraded"
-    except Exception as e:
-        services["ollama"] = ServiceStatus(status="unhealthy", message=str(e))
-        overall_status = "degraded"
+    async def redis_status() -> ServiceStatus:
+        if cache_client is None:
+            return ServiceStatus(status="unhealthy", message="Cache not configured")
+        await cache_client.redis.ping()
+        return ServiceStatus(status="healthy", message="Connected (optional: requests continue without it)")
 
+    names = ["database", "opensearch", "ollama", "redis"]
+    results = await asyncio.gather(
+        _check("database", database_status),
+        _check("opensearch", opensearch_status),
+        _check("ollama", ollama_status),
+        _check("redis", redis_status),
+    )
+    services = dict(zip(names, results))
+
+    # Redis is optional, so it does not degrade overall status.
+    required_healthy = all(services[name].status == "healthy" for name in ("database", "opensearch", "ollama"))
     return HealthResponse(
-        status=overall_status,
+        status="ok" if required_healthy else "degraded",
         version=settings.app_version,
         environment=settings.environment,
         service_name=settings.service_name,

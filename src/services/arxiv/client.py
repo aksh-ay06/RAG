@@ -13,6 +13,7 @@ import httpx
 from src.config import ArxivSettings
 from src.exceptions import ArxivAPIException, ArxivAPITimeoutError, ArxivParseError, PDFDownloadException, PDFDownloadTimeoutError
 from src.schemas.arxiv.paper import ArxivPaper
+from src.utils.arxiv_ids import split_version, strip_version
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,8 @@ class ArxivClient:
     def __init__(self, settings: ArxivSettings):
         self._settings = settings
         self._last_request_time: Optional[float] = None
+        self._lock: Optional[asyncio.Lock] = None
+        self._lock_loop: Optional[asyncio.AbstractEventLoop] = None
 
     @cached_property
     def pdf_cache_dir(self) -> Path:
@@ -102,40 +105,11 @@ class ArxivClient:
             "sortOrder": sort_order,
         }
 
-        safe = ":+[]"  # Don't encode :, +, [, ] characters needed for arXiv queries
-        url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
-
-        try:
-            logger.info(f"Fetching {max_results} {self.search_category} papers from arXiv")
-
-            # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            if self._last_request_time is not None:
-                time_since_last = time.time() - self._last_request_time
-                if time_since_last < self.rate_limit_delay:
-                    sleep_time = self.rate_limit_delay - time_since_last
-                    await asyncio.sleep(sleep_time)
-
-            self._last_request_time = time.time()
-
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
-
-            papers = self._parse_response(xml_data)
-            logger.info(f"Fetched {len(papers)} papers")
-
-            return papers
-
-        except httpx.TimeoutException as e:
-            logger.error(f"arXiv API timeout: {e}")
-            raise ArxivAPITimeoutError(f"arXiv API request timed out: {e}")
-        except httpx.HTTPStatusError as e:
-            logger.error(f"arXiv API HTTP error: {e}")
-            raise ArxivAPIException(f"arXiv API returned error {e.response.status_code}: {e}")
-        except Exception as e:
-            logger.error(f"Failed to fetch papers from arXiv: {e}")
-            raise ArxivAPIException(f"Unexpected error fetching papers from arXiv: {e}")
+        logger.info(f"Fetching {max_results} {self.search_category} papers from arXiv")
+        xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]')}")
+        papers = self._parse_response(xml_data)
+        logger.info(f"Fetched {len(papers)} papers")
+        return papers
 
     async def fetch_papers_with_query(
         self,
@@ -179,38 +153,10 @@ class ArxivClient:
             "sortOrder": sort_order,
         }
 
-        safe = ":+[]*"  # Don't encode :, +, [, ], *, characters needed for arXiv queries
-        url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
-
-        try:
-            # Add rate limiting delay between all requests (arXiv recommends 3 seconds)
-            if self._last_request_time is not None:
-                time_since_last = time.time() - self._last_request_time
-                if time_since_last < self.rate_limit_delay:
-                    sleep_time = self.rate_limit_delay - time_since_last
-                    await asyncio.sleep(sleep_time)
-
-            self._last_request_time = time.time()
-
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
-
-            papers = self._parse_response(xml_data)
-            logger.info(f"Query returned {len(papers)} papers")
-
-            return papers
-
-        except httpx.TimeoutException as e:
-            logger.error(f"arXiv API timeout: {e}")
-            raise ArxivAPITimeoutError(f"arXiv API request timed out: {e}")
-        except httpx.HTTPStatusError as e:
-            logger.error(f"arXiv API HTTP error: {e}")
-            raise ArxivAPIException(f"arXiv API returned error {e.response.status_code}: {e}")
-        except Exception as e:
-            logger.error(f"Failed to fetch papers from arXiv: {e}")
-            raise ArxivAPIException(f"Unexpected error fetching papers from arXiv: {e}")
+        xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]*')}")
+        papers = self._parse_response(xml_data)
+        logger.info(f"Query returned {len(papers)} papers")
+        return papers
 
     async def fetch_papers_in_window(
         self,
@@ -285,14 +231,32 @@ class ArxivClient:
 
         return list(papers.values()), total
 
+    async def _throttle(self) -> None:
+        """Wait until at least ``rate_limit_delay`` has passed since the previous
+        request to arXiv (API or PDF), across all concurrent tasks.
+
+        arXiv asks for no more than one request every 3 seconds. The lock makes
+        concurrent callers (e.g. parallel PDF downloads) take turns instead of all
+        sleeping the same delay and then firing at once.
+        """
+        async with self._rate_lock():
+            if self._last_request_time is not None:
+                wait = self.rate_limit_delay - (time.monotonic() - self._last_request_time)
+                if wait > 0:
+                    await asyncio.sleep(wait)
+            self._last_request_time = time.monotonic()
+
+    def _rate_lock(self) -> asyncio.Lock:
+        # asyncio locks belong to one event loop; Airflow tasks may reuse this client
+        # across separate asyncio.run() calls, so keep one lock per loop.
+        loop = asyncio.get_running_loop()
+        if self._lock_loop is not loop:
+            self._lock, self._lock_loop = asyncio.Lock(), loop
+        return self._lock
+
     async def _rate_limited_get(self, url: str) -> str:
         """GET ``url`` respecting the arXiv rate limit, mapping errors to arXiv exceptions."""
-        if self._last_request_time is not None:
-            time_since_last = time.time() - self._last_request_time
-            if time_since_last < self.rate_limit_delay:
-                await asyncio.sleep(self.rate_limit_delay - time_since_last)
-        self._last_request_time = time.time()
-
+        await self._throttle()
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 response = await client.get(url)
@@ -324,35 +288,15 @@ class ArxivClient:
             ArxivPaper object or None if not found
         """
         # Clean the arXiv ID (remove version if needed for search)
-        clean_id = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
+        clean_id = strip_version(arxiv_id)
         params = {"id_list": clean_id, "max_results": 1}
 
-        safe = ":+[]*"  # Don't encode :, +, [, ], *, characters needed for arXiv queries
-        url = f"{self.base_url}?{urlencode(params, quote_via=quote, safe=safe)}"
-
-        try:
-            async with httpx.AsyncClient() as client:
-                response = await client.get(url)
-                response.raise_for_status()
-                xml_data = response.text
-
-            papers = self._parse_response(xml_data)
-
-            if papers:
-                return papers[0]
-            else:
-                logger.warning(f"Paper {arxiv_id} not found")
-                return None
-
-        except httpx.TimeoutException as e:
-            logger.error(f"arXiv API timeout for paper {arxiv_id}: {e}")
-            raise ArxivAPITimeoutError(f"arXiv API request timed out for paper {arxiv_id}: {e}")
-        except httpx.HTTPStatusError as e:
-            logger.error(f"arXiv API HTTP error for paper {arxiv_id}: {e}")
-            raise ArxivAPIException(f"arXiv API returned error {e.response.status_code} for paper {arxiv_id}: {e}")
-        except Exception as e:
-            logger.error(f"Failed to fetch paper {arxiv_id} from arXiv: {e}")
-            raise ArxivAPIException(f"Unexpected error fetching paper {arxiv_id} from arXiv: {e}")
+        xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]*')}")
+        papers = self._parse_response(xml_data)
+        if not papers:
+            logger.warning(f"Paper {arxiv_id} not found")
+            return None
+        return papers[0]
 
     def _parse_response(self, xml_data: str) -> List[ArxivPaper]:
         """
@@ -377,10 +321,10 @@ class ArxivClient:
             return papers
 
         except ET.ParseError as e:
-            logger.error(f"Failed to parse arXiv XML response: {e}")
+            logger.exception(f"Failed to parse arXiv XML response: {e}")
             raise ArxivParseError(f"Failed to parse arXiv XML response: {e}")
         except Exception as e:
-            logger.error(f"Unexpected error parsing arXiv response: {e}")
+            logger.exception(f"Unexpected error parsing arXiv response: {e}")
             raise ArxivParseError(f"Unexpected error parsing arXiv response: {e}")
 
     def _parse_single_entry(self, entry: ET.Element) -> Optional[ArxivPaper]:
@@ -395,9 +339,10 @@ class ArxivClient:
         """
         try:
             # Extract basic metadata
-            arxiv_id = self._get_arxiv_id(entry)
-            if not arxiv_id:
+            versioned_id = self._get_arxiv_id(entry)
+            if not versioned_id:
                 return None
+            arxiv_id, version = split_version(versioned_id)
 
             title = self._get_text(entry, "atom:title", clean_newlines=True)
             authors = self._get_authors(entry)
@@ -408,6 +353,7 @@ class ArxivClient:
 
             return ArxivPaper(
                 arxiv_id=arxiv_id,
+                version=version,
                 title=title,
                 authors=authors,
                 abstract=abstract,
@@ -417,7 +363,7 @@ class ArxivClient:
             )
 
         except Exception as e:
-            logger.error(f"Failed to parse entry: {e}")
+            logger.exception(f"Failed to parse entry: {e}")
             return None
 
     def _get_text(self, element: ET.Element, path: str, clean_newlines: bool = False) -> str:
@@ -522,7 +468,7 @@ class ArxivClient:
             logger.error(f"No PDF URL for paper {paper.arxiv_id}")
             return None
 
-        pdf_path = self._get_pdf_path(paper.arxiv_id)
+        pdf_path = self._get_pdf_path(paper.arxiv_id, paper.version)
 
         # Return cached PDF if exists
         if pdf_path.exists() and not force_download:
@@ -535,17 +481,14 @@ class ArxivClient:
         else:
             return None
 
-    def _get_pdf_path(self, arxiv_id: str) -> Path:
-        """
-        Get the local path for a PDF file.
+    def _get_pdf_path(self, arxiv_id: str, version: Optional[int] = None) -> Path:
+        """Local cache path for a paper's PDF.
 
-        Args:
-            arxiv_id: arXiv paper ID
-
-        Returns:
-            Path object for the PDF file
+        The revision is part of the file name, so a new revision is downloaded
+        instead of being served the previous revision's cached PDF.
         """
-        safe_filename = arxiv_id.replace("/", "_") + ".pdf"
+        name = f"{arxiv_id}v{version}" if version else arxiv_id
+        safe_filename = name.replace("/", "_") + ".pdf"
         return self.pdf_cache_dir / safe_filename
 
     async def _download_with_retry(self, url: str, path: Path, max_retries: Optional[int] = None) -> bool:
@@ -562,9 +505,6 @@ class ArxivClient:
 
         logger.info(f"Downloading PDF from {url}")
 
-        # Respect rate limits
-        await asyncio.sleep(self.rate_limit_delay)
-
         tmp_path = path.with_name(path.name + ".part")
         try:
             return await self._download_attempts(url, path, tmp_path, max_retries)
@@ -574,6 +514,7 @@ class ArxivClient:
     async def _download_attempts(self, url: str, path: Path, tmp_path: Path, max_retries: int) -> bool:
         """Run download attempts into ``tmp_path``, promoting it to ``path`` on success."""
         for attempt in range(max_retries):
+            await self._throttle()  # every attempt, including retries, respects the rate limit
             try:
                 async with httpx.AsyncClient(timeout=float(self.timeout_seconds)) as client:
                     async with client.stream("GET", url) as response:
@@ -592,7 +533,7 @@ class ArxivClient:
                     logger.info(f"Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    logger.error(f"PDF download failed after {max_retries} attempts due to timeout: {e}")
+                    logger.exception(f"PDF download failed after {max_retries} attempts due to timeout: {e}")
                     raise PDFDownloadTimeoutError(f"PDF download timed out after {max_retries} attempts: {e}")
             except httpx.HTTPError as e:
                 if attempt < max_retries - 1:
@@ -601,10 +542,10 @@ class ArxivClient:
                     logger.info(f"Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    logger.error(f"Failed after {max_retries} attempts: {e}")
+                    logger.exception(f"Failed after {max_retries} attempts: {e}")
                     raise PDFDownloadException(f"PDF download failed after {max_retries} attempts: {e}")
             except Exception as e:
-                logger.error(f"Unexpected download error: {e}")
+                logger.exception(f"Unexpected download error: {e}")
                 raise PDFDownloadException(f"Unexpected error during PDF download: {e}")
 
         # Only reached when max_retries < 1 (no attempt made).

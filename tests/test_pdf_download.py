@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-
 from src.exceptions import PDFDownloadTimeoutError
 from src.schemas.arxiv.paper import ArxivPaper
 from src.services.arxiv import client as arxiv_module

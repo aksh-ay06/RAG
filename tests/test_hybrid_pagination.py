@@ -15,6 +15,7 @@ def make_client(total_hits: int = 120, page_hits: int = 10) -> OpenSearchClient:
             index_name="arxiv-papers",
             chunk_index_suffix="chunks",
             use_ssl=False,
+            timeout_seconds=1,
             hybrid_pagination_depth=DEPTH,
         )
     )

@@ -6,7 +6,6 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-
 from src.services.arxiv import client as arxiv_module
 from src.services.arxiv.client import ArxivClient
 
@@ -85,7 +84,8 @@ async def test_pages_through_all_results(tmp_path, monkeypatch):
     papers, total = await client.fetch_papers_in_window(FROM, TO)
 
     assert total == 5
-    assert [p.arxiv_id for p in papers] == [f"2611.0000{i}v1" for i in range(5)]
+    assert [p.arxiv_id for p in papers] == [f"2611.0000{i}" for i in range(5)]
+    assert {p.version for p in papers} == {1}
     assert [r["start"] for r in api.requests] == ["0", "2", "4"]
 
 

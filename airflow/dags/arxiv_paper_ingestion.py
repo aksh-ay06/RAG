@@ -1,8 +1,8 @@
 from datetime import datetime, timedelta
 
 from airflow import DAG
-from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
+from arxiv_ingestion.cleanup import cleanup_pdf_cache
 from arxiv_ingestion.fetching import fetch_daily_papers
 from arxiv_ingestion.indexing import index_papers_hybrid
 from arxiv_ingestion.reporting import generate_daily_report
@@ -58,14 +58,9 @@ report_task = PythonOperator(
     dag=dag,
 )
 
-cleanup_task = BashOperator(
-    task_id="cleanup_temp_files",
-    bash_command="""
-    echo "Cleaning up temporary files..."
-    # Remove PDFs older than 30 days to manage disk space
-    find /tmp -name "*.pdf" -type f -mtime +30 -delete 2>/dev/null || true
-    echo "Cleanup completed"
-    """,
+cleanup_task = PythonOperator(
+    task_id="cleanup_pdf_cache",
+    python_callable=cleanup_pdf_cache,
     dag=dag,
 )
 

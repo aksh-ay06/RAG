@@ -9,9 +9,21 @@ logger = logging.getLogger(__name__)
 
 class JinaEmbeddingsClient:
 
-    def __init__(self, api_key: str, base_url: str = "https://api.jina.ai/v1"):
+    def __init__(
+        self,
+        api_key: str,
+        base_url: str = "https://api.jina.ai/v1",
+        model: str = "jina-embeddings-v3",
+        dimensions: int = 1024,
+    ):
+        """
+        :param model: Embedding model; recorded on each indexed chunk
+        :param dimensions: Output dimension; must match the index's vector dimension
+        """
         self.api_key = api_key
         self.base_url = base_url
+        self.model = model
+        self.dimensions = dimensions
         self.headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
@@ -26,7 +38,7 @@ class JinaEmbeddingsClient:
             batch = texts[i : i + batch_size]
 
             request_data = JinaEmbeddingRequest(
-                model="jina-embeddings-v3", task="retrieval.passage", dimensions=1024, input=batch
+                model=self.model, task="retrieval.passage", dimensions=self.dimensions, input=batch
             )
 
             try:
@@ -42,17 +54,17 @@ class JinaEmbeddingsClient:
                 logger.debug(f"Embedded batch of {len(batch)} passages")
 
             except httpx.HTTPError as e:
-                logger.error(f"Error embedding passages: {e}")
+                logger.exception(f"Error embedding passages: {e}")
                 raise
             except Exception as e:
-                logger.error(f"Unexpected error in embed_passages: {e}")
+                logger.exception(f"Unexpected error in embed_passages: {e}")
                 raise
 
         logger.info(f"Successfully embedded {len(texts)} passages")
         return embeddings
 
     async def embed_query(self, query: str) -> List[float]:
-        request_data = JinaEmbeddingRequest(model="jina-embeddings-v3", task="retrieval.query", dimensions=1024, input=[query])
+        request_data = JinaEmbeddingRequest(model=self.model, task="retrieval.query", dimensions=self.dimensions, input=[query])
 
         try:
             response = await self.client.post(f"{self.base_url}/embeddings", headers=self.headers, json=request_data.model_dump())
@@ -65,10 +77,10 @@ class JinaEmbeddingsClient:
             return embedding
 
         except httpx.HTTPError as e:
-            logger.error(f"Error embedding query: {e}")
+            logger.exception(f"Error embedding query: {e}")
             raise
         except Exception as e:
-            logger.error(f"Unexpected error in embed_query: {e}")
+            logger.exception(f"Unexpected error in embed_query: {e}")
             raise
 
     async def close(self):

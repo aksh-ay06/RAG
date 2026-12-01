@@ -8,15 +8,12 @@ from src.config import get_settings
 from src.db.factory import make_database
 from src.routers import hybrid_search, ping
 from src.routers.ask import ask_router, stream_router
-from src.services.arxiv.factory import make_arxiv_client
 from src.services.cache.factory import make_cache_client
-from src.services.embeddings.factory import make_embeddings_service
+from src.services.embeddings.factory import make_embeddings_client
 from src.services.langfuse.factory import make_langfuse_tracer
 from src.services.ollama.factory import make_ollama_client
 from src.services.opensearch.factory import make_opensearch_client
-from src.services.pdf_parser.factory import make_pdf_parser_service
 
-# Setup logging
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -24,63 +21,48 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _prepare_search_index(opensearch_client) -> None:
+    """Create the index and RRF pipeline if missing. Never blocks startup: if
+    OpenSearch is down, search returns 503 until it recovers."""
+    if not opensearch_client.health_check():
+        logger.warning("OpenSearch unreachable at startup; search will return 503 until it recovers")
+        return
+    try:
+        opensearch_client.setup_indices(force=False)
+        logger.info(f"OpenSearch ready: {opensearch_client.get_index_stats().get('document_count', 0)} chunks indexed")
+    except Exception:
+        logger.exception("OpenSearch index setup failed; search may be unavailable")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Lifespan for the API.
+    """Create every service once per worker process and release them on shutdown.
+
+    Only what the API uses is created here: the arXiv client and the Docling PDF
+    parser belong to the ingestion pipeline (Airflow), and loading Docling's models
+    in each API worker would only waste memory.
     """
     logger.info("Starting RAG API...")
-
     settings = get_settings()
     app.state.settings = settings
 
-    database = make_database()
-    app.state.database = database
-    logger.info("Database connected")
+    app.state.database = make_database()
+    app.state.opensearch_client = make_opensearch_client()
+    _prepare_search_index(app.state.opensearch_client)
 
-    # Initialize search service
-    opensearch_client = make_opensearch_client()
-    app.state.opensearch_client = opensearch_client
-
-    # Verify OpenSearch connectivity and create index if needed
-    if opensearch_client.health_check():
-        logger.info("OpenSearch connected successfully")
-
-        # Setup hybrid index (supports all search types)
-        setup_results = opensearch_client.setup_indices(force=False)
-        if setup_results.get("hybrid_index"):
-            logger.info("Hybrid index created")
-        else:
-            logger.info("Hybrid index already exists")
-
-        # Get simple statistics
-        try:
-            stats = opensearch_client.client.count(index=opensearch_client.index_name)
-            logger.info(f"OpenSearch ready: {stats['count']} documents indexed")
-        except Exception:
-            logger.info("OpenSearch index ready (stats unavailable)")
-    else:
-        logger.warning("OpenSearch connection failed - search features will be limited")
-
-    # Initialize other services (kept for future endpoints and notebook demos)
-    app.state.arxiv_client = make_arxiv_client()
-    app.state.pdf_parser = make_pdf_parser_service()
-    app.state.embeddings_service = make_embeddings_service()
+    app.state.embeddings_service = make_embeddings_client(settings, required=False)
     app.state.ollama_client = make_ollama_client()
     app.state.langfuse_tracer = make_langfuse_tracer()
-    try:
-        app.state.cache_client = await make_cache_client(settings)
-    except Exception as e:
-        logger.warning(f"Redis unavailable, running without caching: {e}")
-        app.state.cache_client = None
-    logger.info("Services initialized: arXiv API client, PDF parser, OpenSearch, Embeddings, Ollama, Langfuse, Cache")
+    app.state.cache_client = await make_cache_client(settings)
 
     logger.info("API ready")
     yield
 
-    # Cleanup
-    database.teardown()
+    if app.state.embeddings_service:
+        await app.state.embeddings_service.close()
+    await app.state.cache_client.redis.aclose()
     app.state.langfuse_tracer.shutdown()
+    app.state.database.teardown()
     logger.info("API shutdown complete")
 
 
@@ -91,7 +73,6 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Include routers
 app.include_router(ping.router, prefix="/api/v1")  # Health check endpoint
 app.include_router(hybrid_search.router, prefix="/api/v1")  # Search chunks with BM25/hybrid
 app.include_router(ask_router, prefix="/api/v1")  # RAG question answering with LLM

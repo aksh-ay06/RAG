@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-
 from src.dependencies import (
     get_cache_client,
     get_embeddings_service,
@@ -29,7 +28,6 @@ from src.dependencies import (
 )
 from src.routers.ask import stream_router
 from src.schemas.api.ask import AskResponse
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -75,7 +73,7 @@ def make_fake_embeddings():
 
 
 def make_fake_ollama(tokens=("Hello", " world", ".")):
-    """Ollama stub whose generate_rag_answer_stream yields token dicts."""
+    """Ollama stub whose generate_stream yields token dicts."""
 
     async def _stream(*args, **kwargs):
         for tok in tokens:
@@ -83,7 +81,8 @@ def make_fake_ollama(tokens=("Hello", " world", ".")):
         yield {"done": True}
 
     ollama = MagicMock()
-    ollama.generate_rag_answer_stream = _stream
+    ollama.generate_stream = _stream
+    ollama.generation_options = {}
     return ollama
 
 
@@ -505,7 +504,8 @@ async def test_stream_session_history_is_passed_to_llm(base_payload):
         yield {"done": True}
 
     ollama = MagicMock()
-    ollama.generate_rag_answer_stream = _stream
+    ollama.generate_stream = _stream
+    ollama.generation_options = {}
     cache = make_fake_cache()
     cache.get_session_history.return_value = history
     app = make_app(
@@ -517,4 +517,5 @@ async def test_stream_session_history_is_passed_to_llm(base_payload):
     )
     await post_stream(app, {**base_payload, "session_id": "s1"})
 
-    assert captured["history"] == history
+    assert "What is attention?" in captured["prompt"]
+    assert "A mechanism for weighting inputs." in captured["prompt"]

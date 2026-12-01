@@ -8,9 +8,6 @@ from .text_chunker import TextChunker
 
 logger = logging.getLogger(__name__)
 
-EMBEDDING_MODEL = "jina-embeddings-v3"
-
-
 def _paper_stats(chunks_created: int = 0, chunks_indexed: int = 0, embeddings: int = 0, errors: int = 0, deleted: int = 0):
     return {
         "chunks_created": chunks_created,
@@ -102,7 +99,7 @@ class HybridIndexingService:
 
             # Step 3: Write chunks (create or overwrite under deterministic IDs)
             chunks_with_embeddings = [
-                {"chunk_data": self._chunk_document(chunk, paper_data), "embedding": embedding}
+                {"chunk_data": self._chunk_document(chunk, paper_data, self.embeddings_client.model), "embedding": embedding}
                 for chunk, embedding in zip(chunks, embeddings)
             ]
             results = self.opensearch_client.bulk_index_chunks(chunks_with_embeddings)
@@ -123,7 +120,7 @@ class HybridIndexingService:
             return _paper_stats(errors=1)
 
     @staticmethod
-    def _chunk_document(chunk, paper_data: Dict) -> Dict[str, Any]:
+    def _chunk_document(chunk, paper_data: Dict, embedding_model: str) -> Dict[str, Any]:
         """Build the OpenSearch document for a chunk, with denormalized paper metadata."""
         authors = paper_data.get("authors", "")
         return {
@@ -135,7 +132,7 @@ class HybridIndexingService:
             "start_char": chunk.metadata.start_char,
             "end_char": chunk.metadata.end_char,
             "section_title": chunk.metadata.section_title,
-            "embedding_model": EMBEDDING_MODEL,
+            "embedding_model": embedding_model,
             # Denormalized paper metadata for efficient search
             "title": paper_data.get("title", ""),
             "authors": ", ".join(authors) if isinstance(authors, list) else authors,

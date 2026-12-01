@@ -1,27 +1,26 @@
+import logging
 from typing import Optional
 
-from src.config import Settings,get_settings
+from src.config import Settings, get_settings
 
 from .jina_client import JinaEmbeddingsClient
 
-def make_embeddings_service(settings: Optional[Settings] = None) -> JinaEmbeddingsClient:
-    if settings is None:
-        settings = get_settings()
+logger = logging.getLogger(__name__)
 
-    api_key = settings.jina_api_key
 
-    if not api_key:
-        raise ValueError("Jina API key is not set in settings")
+def make_embeddings_client(settings: Optional[Settings] = None, required: bool = True) -> Optional[JinaEmbeddingsClient]:
+    """Create the Jina embeddings client.
 
-    return JinaEmbeddingsClient(api_key=api_key)
-
-def make_embeddings_client(settings:Optional[Settings]=None) -> JinaEmbeddingsClient:
-    if settings is None:
-        settings = get_settings()
-
-    api_key = settings.jina_api_key
-
-    if not api_key:
-        raise ValueError("Jina API key is not set in settings")
-
-    return JinaEmbeddingsClient(api_key=api_key)
+    :param required: If True (indexing), a missing API key is an error. If False
+        (the API), return None and let search degrade to BM25-only, since keyword
+        search works without embeddings.
+    """
+    settings = settings or get_settings()
+    if not settings.jina_api_key:
+        if required:
+            raise ValueError("Jina API key is not set (JINA_API_KEY)")
+        logger.warning("JINA_API_KEY is not set: hybrid search is disabled, serving BM25-only results")
+        return None
+    return JinaEmbeddingsClient(
+        api_key=settings.jina_api_key, model=settings.jina_model, dimensions=settings.opensearch.vector_dimension
+    )

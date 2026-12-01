@@ -1,25 +1,42 @@
 import asyncio
 import logging
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from dateutil import parser as date_parser
 from sqlalchemy.orm import Session
 from src.config import Settings
-from src.exceptions import MetadataFetchingException, PipelineException
+from src.exceptions import PDFValidationError, PipelineException
+from src.models.paper import Paper
 from src.repositories.paper import PaperRepository
 from src.schemas.arxiv.paper import ArxivPaper, PaperCreate
-from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper, PdfContent
+from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper
 from src.services.arxiv.client import ArxivClient
-from src.services.opensearch.client import OpenSearchClient
 from src.services.pdf_parser.parser import PDFParserService
 
 logger = logging.getLogger(__name__)
 
+PdfOutcome = Union[ParsedPaper, Exception]
+
+
+def is_permanent_pdf_failure(error: BaseException) -> bool:
+    """True if retrying cannot help: the PDF is missing, unusable, or over limits."""
+    while error is not None:
+        if isinstance(error, PDFValidationError):
+            return True
+        error = error.__cause__
+    return False
+
 
 class MetadataFetcher:
-    """Service for fetching arXiv papers with PDF processing and database storage."""
+    """Fetches arXiv papers, processes their PDFs, and stores them in PostgreSQL.
+
+    Every database write is committed per paper: a failure (constraint violation,
+    concurrent update, bad data) rolls back that paper only and the rest of the
+    batch continues. Papers that fail are picked up again by later runs.
+    """
 
     def __init__(
         self,
@@ -30,22 +47,13 @@ class MetadataFetcher:
         max_concurrent_parsing: int = 3,
         settings: Optional[Settings] = None,
     ):
-        """Initialize metadata fetcher with services and settings.
-
+        """
         :param arxiv_client: Client for arXiv API operations
         :param pdf_parser: Service for parsing PDF documents
-        :param opensearch_client: Optional OpenSearch client for indexing
         :param pdf_cache_dir: Directory for caching downloaded PDFs
         :param max_concurrent_downloads: Maximum concurrent PDF downloads
         :param max_concurrent_parsing: Maximum concurrent PDF parsing operations
-        :param settings: Application settings instance
-        :type arxiv_client: ArxivClient
-        :type pdf_parser: PDFParserService
-        :type opensearch_client: Optional[OpenSearchClient]
-        :type pdf_cache_dir: Optional[Path]
-        :type max_concurrent_downloads: int
-        :type max_concurrent_parsing: int
-        :type settings: Optional[Settings]
+        :param settings: Application settings (defaults to loaded settings)
         """
         from src.config import get_settings
 
@@ -56,96 +64,9 @@ class MetadataFetcher:
         self.max_concurrent_parsing = max_concurrent_parsing
         self.settings = settings or get_settings()
 
-    async def fetch_and_process_papers(
-        self,
-        max_results: Optional[int] = None,
-        from_date: Optional[str] = None,
-        to_date: Optional[str] = None,
-        process_pdfs: bool = True,
-        store_to_db: bool = True,
-        db_session: Optional[Session] = None,
-    ) -> Dict[str, Any]:
-        """Fetch papers from arXiv, process PDFs, and store to database.
-
-        :param max_results: Maximum papers to fetch
-        :param from_date: Filter papers from this date (YYYYMMDD)
-        :param to_date: Filter papers to this date (YYYYMMDD)
-        :param process_pdfs: Whether to download and parse PDFs
-        :param store_to_db: Whether to store results in database
-        :param db_session: Database session (required if store_to_db=True)
-        :type max_results: Optional[int]
-        :type from_date: Optional[str]
-        :type to_date: Optional[str]
-        :type process_pdfs: bool
-        :type store_to_db: bool
-        :type db_session: Optional[Session]
-        :returns: Dictionary with processing results and statistics
-        :rtype: Dict[str, Any]
-        """
-
-        results = {
-            "papers_fetched": 0,
-            "pdfs_downloaded": 0,
-            "pdfs_parsed": 0,
-            "papers_stored": 0,
-            "papers_indexed": 0,
-            "errors": [],
-            "processing_time": 0,
-        }
-
-        start_time = datetime.now()
-
-        try:
-            # Step 1: Fetch paper metadata from arXiv
-            papers = await self.arxiv_client.fetch_papers(
-                max_results=max_results, from_date=from_date, to_date=to_date, sort_by="submittedDate", sort_order="descending"
-            )
-
-            results["papers_fetched"] = len(papers)
-
-            if not papers:
-                logger.warning("No papers found")
-                return results
-
-            # Step 2: Process PDFs if requested
-            pdf_results = {}
-            if process_pdfs:
-                pdf_results = await self._process_pdfs_batch(papers)
-                results["pdfs_downloaded"] = pdf_results["downloaded"]
-                results["pdfs_parsed"] = pdf_results["parsed"]
-                results["errors"].extend(pdf_results["errors"])
-
-            # Step 3: Store to database if requested
-            if store_to_db and db_session:
-                logger.info("Step 3: Storing papers to database...")
-                stored_count = self._store_papers_to_db(papers, pdf_results.get("parsed_papers", {}), db_session)
-                results["papers_stored"] = stored_count
-            elif store_to_db:
-                logger.warning("Database storage requested but no session provided")
-                results["errors"].append("Database session not provided for storage")
-
-            # Calculate total processing time
-            processing_time = (datetime.now() - start_time).total_seconds()
-            results["processing_time"] = processing_time
-
-            # Simple logging summary
-            logger.info(
-                f"Pipeline completed in {processing_time:.1f}s: {results['papers_fetched']} papers, {results['pdfs_downloaded']} PDFs, {len(results['errors'])} errors"
-            )
-
-            if results["errors"]:
-                logger.warning("Errors summary:")
-                for i, error in enumerate(results["errors"][:5], 1):  # Show first 5 errors
-                    logger.warning(f"  {i}. {error}")
-                if len(results["errors"]) > 5:
-                    logger.warning(f"  ... and {len(results['errors']) - 5} more errors")
-
-            return results
-
-        except Exception as e:
-            logger.error(f"Pipeline error: {e}")
-            results["errors"].append(f"Pipeline error: {str(e)}")
-            raise PipelineException(f"Pipeline execution failed: {e}") from e
+    # ------------------------------------------------------------------
+    # Rolling-window ingestion (Airflow DAG)
+    # ------------------------------------------------------------------
 
     async def ingest_window(
         self,
@@ -157,71 +78,139 @@ class MetadataFetcher:
         """Ingest every paper submitted in a time window, then drain the PDF backlog.
 
         Designed to be run repeatedly over overlapping windows (at-least-once):
-        1. Fetch all papers in the window (paginated) and store metadata for the ones
-           not seen before. Known papers are skipped, so re-scanning a window costs
-           only API calls, not downloads, parsing, or re-embedding.
-        2. Download and parse up to ``max_pdfs`` papers that have no parsed PDF yet,
-           newest first, from the whole table rather than only this window. Papers
-           not reached this run stay in the backlog for the next one.
+        1. Fetch all papers in the window (paginated). Store new papers; for known
+           papers, apply only new revisions (a higher arXiv version). Re-scanning a
+           window therefore costs API calls, not downloads, parsing, or re-embedding.
+        2. Download and parse up to ``max_pdfs`` papers from the backlog (no parsed
+           PDF yet), newest first, across the whole table. Failures are counted;
+           permanent ones and papers over the attempt limit leave the backlog.
 
         :returns: Ingestion statistics
         """
         max_pdfs = self.settings.arxiv.max_pdfs_per_run if max_pdfs is None else max_pdfs
-        started = datetime.now()
+        started = time.monotonic()
         repo = PaperRepository(db_session)
 
-        # Step 1: metadata for every paper in the window
         papers, api_total = await self.arxiv_client.fetch_papers_in_window(from_dt, to_dt)
-        known = repo.get_by_arxiv_ids([paper.arxiv_id for paper in papers])
-        new_papers = [paper for paper in papers if paper.arxiv_id not in known]
-        repo.add_new([self._metadata_only(paper) for paper in new_papers])
-        db_session.commit()
-        logger.info(f"Window has {len(papers)} papers ({api_total} reported): {len(new_papers)} new, {len(known)} already stored")
+        metadata_stats = self._store_window_metadata(papers, repo, db_session)
+        logger.info(
+            f"Window has {len(papers)} papers ({api_total} reported): {metadata_stats['new']} new, "
+            f"{metadata_stats['revised']} revised, {metadata_stats['failed']} failed to store"
+        )
 
-        # Step 2: PDF backlog, bounded per run
-        backlog = [self._to_arxiv_paper(row) for row in repo.get_unprocessed_papers(limit=max_pdfs)] if max_pdfs else []
-        pdf_results = {"downloaded": 0, "parsed": 0, "parsed_papers": {}, "errors": []}
-        papers_stored = 0
-        if backlog:
-            pdf_results = await self._process_pdfs_batch(backlog)
-            parsed = pdf_results["parsed_papers"]
-            # Only write papers that parsed: failures are left untouched (no updated_at
-            # bump, so no pointless re-index) and stay in the backlog to be retried.
-            papers_stored = self._store_papers_to_db([p for p in backlog if p.arxiv_id in parsed], parsed, db_session)
+        pdf_stats = {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0, "errors": []}
+        if max_pdfs:
+            backlog = repo.get_pdf_backlog(limit=max_pdfs, max_attempts=self.settings.arxiv.max_pdf_attempts)
+            pdf_stats = await self._process_backlog(backlog, repo, db_session)
 
         return {
             "window_from": from_dt.isoformat(),
             "window_to": to_dt.isoformat(),
             "papers_fetched": len(papers),
             "api_total": api_total,
-            "papers_new": len(new_papers),
-            "pdfs_attempted": len(backlog),
-            "pdfs_downloaded": pdf_results["downloaded"],
-            "pdfs_parsed": pdf_results["parsed"],
-            "papers_stored": papers_stored,
-            "errors": pdf_results["errors"],
-            "processing_time": (datetime.now() - started).total_seconds(),
+            "papers_new": metadata_stats["new"],
+            "papers_revised": metadata_stats["revised"],
+            "papers_failed_to_store": metadata_stats["failed"],
+            "pdfs_attempted": pdf_stats["attempted"],
+            "pdfs_downloaded": pdf_stats["downloaded"],
+            "pdfs_parsed": pdf_stats["parsed"],
+            "papers_stored": pdf_stats["stored"],
+            "errors": pdf_stats["errors"],
+            "processing_time": time.monotonic() - started,
+        }
+
+    def _store_window_metadata(self, papers: List[ArxivPaper], repo: PaperRepository, session: Session) -> Dict[str, int]:
+        known = repo.get_by_arxiv_ids([paper.arxiv_id for paper in papers])
+        stats = {"new": 0, "revised": 0, "failed": 0}
+
+        for paper in papers:
+            existing = known.get(paper.arxiv_id)
+            if existing is None:
+                action, key = (lambda p=paper: repo.create(self._metadata_only(p))), "new"
+            elif paper.version and paper.version > (existing.arxiv_version or 0):
+                action, key = (lambda p=paper, row=existing: self._apply_revision(row, p)), "revised"
+            else:
+                continue  # already stored at this revision
+
+            if _commit_one(session, action, f"store metadata for {paper.arxiv_id}"):
+                stats[key] += 1
+            else:
+                stats["failed"] += 1
+        return stats
+
+    @staticmethod
+    def _apply_revision(row: Paper, paper: ArxivPaper) -> None:
+        """Update a stored paper to a newer arXiv revision and queue its PDF for re-parsing.
+
+        The old parsed text is kept (and stays searchable) until the new PDF is parsed.
+        """
+        row.arxiv_version = paper.version
+        row.title = paper.title
+        row.authors = paper.authors
+        row.abstract = paper.abstract
+        row.categories = paper.categories
+        row.pdf_url = paper.pdf_url
+        row.pdf_processed = False
+        row.pdf_attempts = 0
+        row.pdf_failed_permanently = False
+        row.pdf_last_error = None
+
+    async def _process_backlog(self, rows: List[Paper], repo: PaperRepository, session: Session) -> Dict[str, Any]:
+        if not rows:
+            return {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0, "errors": []}
+
+        results = await self._process_pdfs_batch([self._to_arxiv_paper(row) for row in rows])
+        parsed, failures = results["parsed_papers"], results.get("failures", {})
+        stored = 0
+
+        for row in rows:
+            outcome = parsed.get(row.arxiv_id) or failures.get(row.arxiv_id) or PipelineException("no result")
+            if isinstance(outcome, ParsedPaper):
+                if _commit_one(session, lambda r=row, p=outcome: self._apply_parsed_content(r, p), f"store PDF content for {row.arxiv_id}"):
+                    stored += 1
+            else:
+                permanent = is_permanent_pdf_failure(outcome)
+                _commit_one(
+                    session,
+                    lambda r=row, e=outcome, perm=permanent: repo.record_pdf_failure(r.id, str(e), perm),
+                    f"record PDF failure for {row.arxiv_id}",
+                )
+
+        return {
+            "attempted": len(rows),
+            "downloaded": results["downloaded"],
+            "parsed": results["parsed"],
+            "stored": stored,
+            "errors": results["errors"],
         }
 
     @staticmethod
+    def _apply_parsed_content(row: Paper, parsed_paper: ParsedPaper) -> None:
+        for key, value in MetadataFetcher._serialize_parsed_content(parsed_paper).items():
+            setattr(row, key, value)
+        row.pdf_attempts = 0
+        row.pdf_last_error = None
+
+    @staticmethod
     def _metadata_only(paper: ArxivPaper) -> PaperCreate:
-        published_date = date_parser.parse(paper.published_date) if isinstance(paper.published_date, str) else paper.published_date
         return PaperCreate(
             arxiv_id=paper.arxiv_id,
+            arxiv_version=paper.version,
             title=paper.title,
             authors=paper.authors,
             abstract=paper.abstract,
             categories=paper.categories,
-            published_date=published_date,
+            published_date=_parse_date(paper.published_date),
             pdf_url=paper.pdf_url,
             pdf_processed=False,
         )
 
     @staticmethod
-    def _to_arxiv_paper(row) -> ArxivPaper:
+    def _to_arxiv_paper(row: Paper) -> ArxivPaper:
         """Rebuild the arXiv API shape from a stored paper, for the download/parse pipeline."""
         return ArxivPaper(
             arxiv_id=row.arxiv_id,
+            version=row.arxiv_version,
             title=row.title,
             authors=row.authors,
             abstract=row.abstract,
@@ -230,259 +219,195 @@ class MetadataFetcher:
             pdf_url=row.pdf_url,
         )
 
-    async def _process_pdfs_batch(self, papers: List[ArxivPaper]) -> Dict[str, Any]:
-        """
-        Process PDFs for a batch of papers with async concurrency.
+    # ------------------------------------------------------------------
+    # Single-shot fetch (notebooks)
+    # ------------------------------------------------------------------
 
-        Uses overlapping download+parse pipeline:
-        - Downloads happen concurrently (up to max_concurrent_downloads)
-        - As each download completes, parsing starts immediately
-        - Multiple PDFs can be parsing while others are still downloading
+    async def fetch_and_process_papers(
+        self,
+        max_results: Optional[int] = None,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        process_pdfs: bool = True,
+        store_to_db: bool = True,
+        db_session: Optional[Session] = None,
+    ) -> Dict[str, Any]:
+        """Fetch one page of papers from arXiv, process PDFs, and store to database.
 
-        This is optimal for production workloads like 100 papers/day.
-
-        Args:
-            papers: List of ArxivPaper objects
-
-        Returns:
-            Dictionary with processing results and statistics
+        :param max_results: Maximum papers to fetch
+        :param from_date: Filter papers from this date (YYYYMMDD)
+        :param to_date: Filter papers to this date (YYYYMMDD)
+        :param process_pdfs: Whether to download and parse PDFs
+        :param store_to_db: Whether to store results in database
+        :param db_session: Database session (required if store_to_db=True)
+        :returns: Processing results and statistics
         """
         results = {
-            "downloaded": 0,
-            "parsed": 0,
-            "parsed_papers": {},
+            "papers_fetched": 0,
+            "pdfs_downloaded": 0,
+            "pdfs_parsed": 0,
+            "papers_stored": 0,
             "errors": [],
-            "download_failures": [],
-            "parse_failures": [],
+            "processing_time": 0,
         }
-
-        logger.info(f"Starting async pipeline for {len(papers)} PDFs...")
-        logger.info(f"Concurrent downloads: {self.max_concurrent_downloads}")
-        logger.info(f"Concurrent parsing: {self.max_concurrent_parsing}")
-
-        # Create semaphores for controlled concurrency
-        download_semaphore = asyncio.Semaphore(self.max_concurrent_downloads)
-        parse_semaphore = asyncio.Semaphore(self.max_concurrent_parsing)
-
-        # Start all download+parse pipelines concurrently
-        pipeline_tasks = [self._download_and_parse_pipeline(paper, download_semaphore, parse_semaphore) for paper in papers]
-
-        # Wait for all pipelines to complete
-        pipeline_results = await asyncio.gather(*pipeline_tasks, return_exceptions=True)
-
-        # Process results with detailed error tracking
-        for paper, result in zip(papers, pipeline_results):
-            if isinstance(result, Exception):
-                error_msg = f"Pipeline error for {paper.arxiv_id}: {str(result)}"
-                logger.error(error_msg)
-                results["errors"].append(error_msg)
-            elif result:
-                # Check if result is a tuple before unpacking
-                # Handle AirflowTaskTerminated and other non-tuple results
-                if isinstance(result, tuple) and len(result) == 2:
-                    # Result is tuple: (download_success, parsed_paper)
-                    download_success, parsed_paper = result
-                else:
-                    # Result is not a tuple (could be AirflowTaskTerminated or other error)
-                    error_msg = f"Pipeline error for {paper.arxiv_id}: Unexpected result type {type(result).__name__}"
-                    logger.error(error_msg)
-                    results["errors"].append(error_msg)
-                    continue
-
-                if download_success:
-                    results["downloaded"] += 1
-
-                    if parsed_paper:
-                        results["parsed"] += 1
-                        results["parsed_papers"][paper.arxiv_id] = parsed_paper
-                    else:
-                        # Download succeeded but parsing failed
-                        results["parse_failures"].append(paper.arxiv_id)
-                else:
-                    # Download failed
-                    results["download_failures"].append(paper.arxiv_id)
-            else:
-                # No result returned (shouldn't happen but handle gracefully)
-                results["download_failures"].append(paper.arxiv_id)
-
-        # Simple processing summary
-        logger.info(f"PDF processing: {results['downloaded']}/{len(papers)} downloaded, {results['parsed']} parsed")
-
-        if results["download_failures"]:
-            logger.warning(f"Download failures: {len(results['download_failures'])}")
-
-        if results["parse_failures"]:
-            logger.warning(f"Parse failures: {len(results['parse_failures'])}")
-
-        # Add specific failure info to general errors list for backward compatibility
-        if results["download_failures"]:
-            results["errors"].extend([f"Download failed: {arxiv_id}" for arxiv_id in results["download_failures"]])
-        if results["parse_failures"]:
-            results["errors"].extend([f"PDF parse failed: {arxiv_id}" for arxiv_id in results["parse_failures"]])
-
-        return results
-
-    async def _download_and_parse_pipeline(
-        self, paper: ArxivPaper, download_semaphore: asyncio.Semaphore, parse_semaphore: asyncio.Semaphore
-    ) -> tuple:
-        """
-        Complete download+parse pipeline for a single paper with true parallelism.
-        Downloads PDF, then immediately starts parsing while other downloads continue.
-
-        Returns:
-            Tuple of (download_success: bool, parsed_paper: Optional[ParsedPaper])
-        """
-        download_success = False
-        parsed_paper = None
+        started = time.monotonic()
 
         try:
-            # Step 1: Download PDF with download concurrency control
-            async with download_semaphore:
-                logger.debug(f"Starting download: {paper.arxiv_id}")
-                pdf_path = await self.arxiv_client.download_pdf(paper, False)
+            papers = await self.arxiv_client.fetch_papers(
+                max_results=max_results, from_date=from_date, to_date=to_date, sort_by="submittedDate", sort_order="descending"
+            )
+            results["papers_fetched"] = len(papers)
+            if not papers:
+                logger.warning("No papers found")
+                return results
 
-                if pdf_path:
-                    download_success = True
-                    logger.debug(f"Download complete: {paper.arxiv_id}")
-                else:
-                    logger.error(f"Download failed: {paper.arxiv_id}")
-                    return (False, None)
+            pdf_results = {}
+            if process_pdfs:
+                pdf_results = await self._process_pdfs_batch(papers)
+                results["pdfs_downloaded"] = pdf_results["downloaded"]
+                results["pdfs_parsed"] = pdf_results["parsed"]
+                results["errors"].extend(pdf_results["errors"])
 
-            # Step 2: Parse PDF with parse concurrency control (happens AFTER download completes)
-            # This allows other downloads to continue while this PDF is being parsed
-            async with parse_semaphore:
-                logger.debug(f"Starting parse: {paper.arxiv_id}")
-                pdf_content = await self.pdf_parser.parse_pdf(pdf_path)
+            if store_to_db and db_session:
+                results["papers_stored"] = self._store_papers_to_db(papers, pdf_results.get("parsed_papers", {}), db_session)
+            elif store_to_db:
+                logger.warning("Database storage requested but no session provided")
+                results["errors"].append("Database session not provided for storage")
 
-                if pdf_content:
-                    # Create ArxivMetadata from the paper
-                    arxiv_metadata = ArxivMetadata(
-                        title=paper.title,
-                        authors=paper.authors,
-                        abstract=paper.abstract,
-                        arxiv_id=paper.arxiv_id,
-                        categories=paper.categories,
-                        published_date=paper.published_date,
-                        pdf_url=paper.pdf_url,
-                    )
-
-                    # Combine into ParsedPaper
-                    parsed_paper = ParsedPaper(arxiv_metadata=arxiv_metadata, pdf_content=pdf_content)
-                    logger.debug(f"Parse complete: {paper.arxiv_id} - {len(pdf_content.raw_text)} chars extracted")
-                else:
-                    # PDF parsing failed, but this is not critical - we can continue with metadata only
-                    logger.warning(f"PDF parsing failed for {paper.arxiv_id}, continuing with metadata only")
+            results["processing_time"] = time.monotonic() - started
+            logger.info(
+                f"Pipeline completed in {results['processing_time']:.1f}s: {results['papers_fetched']} papers, "
+                f"{results['pdfs_downloaded']} PDFs, {len(results['errors'])} errors"
+            )
+            return results
 
         except Exception as e:
-            logger.error(f"Pipeline error for {paper.arxiv_id}: {e}")
-            raise MetadataFetchingException(f"Pipeline error for {paper.arxiv_id}: {e}") from e
+            logger.exception("Pipeline error")
+            raise PipelineException(f"Pipeline execution failed: {e}") from e
 
-        return (download_success, parsed_paper)
+    def _store_papers_to_db(self, papers: List[ArxivPaper], parsed_papers: Dict[str, ParsedPaper], db_session: Session) -> int:
+        """Upsert papers (with parsed content where available), one transaction per paper.
 
-    def _serialize_parsed_content(self, parsed_paper: ParsedPaper) -> Dict[str, Any]:
-        """Serialize ParsedPaper content for database storage.
-
-        :param parsed_paper: ParsedPaper object with PDF content
-        :type parsed_paper: ParsedPaper
-        :returns: Dictionary with serialized content for database storage
-        :rtype: Dict[str, Any]
-        """
-        try:
-            pdf_content = parsed_paper.pdf_content
-
-            # Serialize sections
-            sections = [{"title": section.title, "content": section.content} for section in pdf_content.sections]
-
-            # Serialize references
-            references = list(pdf_content.references)  #
-
-            return {
-                "raw_text": pdf_content.raw_text,
-                "sections": sections,
-                "references": references,
-                "parser_used": pdf_content.parser_used.value if pdf_content.parser_used else None,
-                "parser_metadata": pdf_content.metadata or {},
-                "pdf_processed": True,
-                "pdf_processing_date": datetime.now(),
-            }
-        except Exception as e:
-            logger.error(f"Failed to serialize parsed content: {e}")
-            return {"pdf_processed": False, "parser_metadata": {"error": str(e)}}
-
-    def _store_papers_to_db(
-        self,
-        papers: List[ArxivPaper],
-        parsed_papers: Dict[str, ParsedPaper],
-        db_session: Session,
-    ) -> int:
-        """
-        Store papers and parsed content to database with comprehensive content storage.
-
-        Args:
-            papers: List of ArxivPaper metadata
-            parsed_papers: Dictionary of parsed PDF content by arxiv_id
-            db_session: Database session
-
-        Returns:
-            Number of papers stored successfully
+        :returns: Number of papers stored successfully
         """
         paper_repo = PaperRepository(db_session)
         stored_count = 0
 
         for paper in papers:
-            try:
-                # Get parsed content if available
-                parsed_paper = parsed_papers.get(paper.arxiv_id)
+            # Only fields that are actually known are set, so the upsert never
+            # overwrites stored parsed content (or pdf_processed) for a paper whose
+            # PDF was not parsed in this run.
+            paper_data = self._metadata_only(paper).model_dump(exclude_unset=True, exclude={"pdf_processed"})
+            parsed_paper = parsed_papers.get(paper.arxiv_id)
+            if parsed_paper:
+                paper_data.update(self._serialize_parsed_content(parsed_paper))
+            paper_create = PaperCreate(**paper_data)
 
-                # Base paper data
-                published_date = (
-                    date_parser.parse(paper.published_date) if isinstance(paper.published_date, str) else paper.published_date
-                )
-                paper_data = {
-                    "arxiv_id": paper.arxiv_id,
-                    "title": paper.title,
-                    "authors": paper.authors,
-                    "abstract": paper.abstract,
-                    "categories": paper.categories,
-                    "published_date": published_date,
-                    "pdf_url": paper.pdf_url,
-                }
+            if _commit_one(db_session, lambda pc=paper_create: paper_repo.upsert(pc), f"store paper {paper.arxiv_id}"):
+                stored_count += 1
 
-                # Add parsed content if available
-                if parsed_paper:
-                    parsed_content = self._serialize_parsed_content(parsed_paper)
-                    paper_data.update(parsed_content)
-                    logger.debug(
-                        f"Storing paper {paper.arxiv_id} with parsed content ({len(parsed_content.get('raw_text', '')) if parsed_content.get('raw_text') else 0} chars)"
-                    )
-                else:
-                    # No parsed content - just store metadata
-                    paper_data.update(
-                        {"pdf_processed": False, "parser_metadata": {"note": "PDF processing not available or failed"}}
-                    )
-                    logger.debug(f"Storing paper {paper.arxiv_id} with metadata only")
-
-                paper_create = PaperCreate(**paper_data)
-                stored_paper = paper_repo.upsert(paper_create)
-
-                if stored_paper:
-                    stored_count += 1
-                    content_info = "with parsed content" if parsed_paper else "metadata only"
-                    logger.debug(f"Stored paper {paper.arxiv_id} to database ({content_info})")
-
-            except Exception as e:
-                logger.error(f"Failed to store paper {paper.arxiv_id}: {e}")
-
-        # Commit all changes
-        try:
-            db_session.commit()
-            logger.info(f"Committed {stored_count} papers to database with full content storage")
-        except Exception as e:
-            logger.error(f"Failed to commit papers to database: {e}")
-            db_session.rollback()
-            stored_count = 0
-
+        logger.info(f"Stored {stored_count}/{len(papers)} papers")
         return stored_count
+
+    # ------------------------------------------------------------------
+    # PDF download + parse
+    # ------------------------------------------------------------------
+
+    async def _process_pdfs_batch(self, papers: List[ArxivPaper]) -> Dict[str, Any]:
+        """Download and parse PDFs concurrently.
+
+        Downloads run concurrently (up to max_concurrent_downloads); each parse starts
+        as soon as its download completes (up to max_concurrent_parsing at once).
+
+        :returns: {"downloaded": int, "parsed": int,
+                   "parsed_papers": {arxiv_id: ParsedPaper},
+                   "failures": {arxiv_id: Exception}, "errors": [str]}
+        """
+        download_semaphore = asyncio.Semaphore(self.max_concurrent_downloads)
+        parse_semaphore = asyncio.Semaphore(self.max_concurrent_parsing)
+        downloaded: set = set()
+
+        logger.info(
+            f"Processing {len(papers)} PDFs ({self.max_concurrent_downloads} concurrent downloads, "
+            f"{self.max_concurrent_parsing} concurrent parses)"
+        )
+        outcomes: List[PdfOutcome] = await asyncio.gather(
+            *[self._download_and_parse(paper, download_semaphore, parse_semaphore, downloaded) for paper in papers],
+            return_exceptions=True,
+        )
+
+        parsed_papers: Dict[str, ParsedPaper] = {}
+        failures: Dict[str, Exception] = {}
+        for paper, outcome in zip(papers, outcomes):
+            if isinstance(outcome, ParsedPaper):
+                parsed_papers[paper.arxiv_id] = outcome
+            else:
+                failures[paper.arxiv_id] = outcome
+
+        errors = [f"{arxiv_id}: {error}" for arxiv_id, error in failures.items()]
+        logger.info(f"PDF processing: {len(downloaded)}/{len(papers)} downloaded, {len(parsed_papers)} parsed, {len(failures)} failed")
+        return {
+            "downloaded": len(downloaded),
+            "parsed": len(parsed_papers),
+            "parsed_papers": parsed_papers,
+            "failures": failures,
+            "errors": errors,
+        }
+
+    async def _download_and_parse(
+        self,
+        paper: ArxivPaper,
+        download_semaphore: asyncio.Semaphore,
+        parse_semaphore: asyncio.Semaphore,
+        downloaded: set,
+    ) -> ParsedPaper:
+        """Download then parse one paper's PDF. Raises on failure."""
+        async with download_semaphore:
+            pdf_path = await self.arxiv_client.download_pdf(paper, False)
+        if not pdf_path:
+            raise PDFValidationError(f"No PDF available for {paper.arxiv_id}")
+        downloaded.add(paper.arxiv_id)
+
+        # Parsing happens outside the download semaphore so other downloads continue.
+        async with parse_semaphore:
+            pdf_content = await self.pdf_parser.parse_pdf(pdf_path)
+
+        metadata = ArxivMetadata(**paper.model_dump(exclude={"version"}))
+        return ParsedPaper(arxiv_metadata=metadata, pdf_content=pdf_content)
+
+    @staticmethod
+    def _serialize_parsed_content(parsed_paper: ParsedPaper) -> Dict[str, Any]:
+        """Database fields for a paper's parsed PDF content."""
+        pdf_content = parsed_paper.pdf_content
+        return {
+            "raw_text": pdf_content.raw_text,
+            "sections": [{"title": section.title, "content": section.content} for section in pdf_content.sections],
+            "references": list(pdf_content.references),
+            "parser_used": pdf_content.parser_used.value if pdf_content.parser_used else None,
+            "parser_metadata": pdf_content.metadata or {},
+            "pdf_processed": True,
+            "pdf_processing_date": datetime.now(timezone.utc),
+        }
+
+
+def _commit_one(session: Session, action: Callable[[], Any], description: str) -> bool:
+    """Run one unit of work and commit it; on any error roll back and report False.
+
+    Keeps one failing paper from poisoning the session for the rest of a batch
+    (after a failed flush, SQLAlchemy refuses further work until rollback).
+    """
+    try:
+        action()
+        session.commit()
+        return True
+    except Exception:
+        session.rollback()
+        logger.exception(f"Failed to {description}; rolled back, will retry on a later run")
+        return False
+
+
+def _parse_date(value: Union[str, datetime]) -> datetime:
+    return date_parser.parse(value) if isinstance(value, str) else value
 
 
 def make_metadata_fetcher(
@@ -491,24 +416,10 @@ def make_metadata_fetcher(
     pdf_cache_dir: Optional[Path] = None,
     settings: Optional[Settings] = None,
 ) -> MetadataFetcher:
-    """Create MetadataFetcher instance with configuration settings.
-
-    :param arxiv_client: Client for arXiv API operations
-    :param pdf_parser: Service for parsing PDF documents
-    :param pdf_cache_dir: Directory for caching downloaded PDFs
-    :param settings: Application settings instance (uses default if None)
-    :type arxiv_client: ArxivClient
-    :type pdf_parser: PDFParserService
-    :type pdf_cache_dir: Optional[Path]
-    :type settings: Optional[Settings]
-    :returns: Configured MetadataFetcher instance
-    :rtype: MetadataFetcher
-    """
+    """Create a MetadataFetcher configured from settings."""
     from src.config import get_settings
 
-    if settings is None:
-        settings = get_settings()
-
+    settings = settings or get_settings()
     return MetadataFetcher(
         arxiv_client=arxiv_client,
         pdf_parser=pdf_parser,

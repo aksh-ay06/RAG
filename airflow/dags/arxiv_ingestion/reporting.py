@@ -28,6 +28,7 @@ def generate_daily_report(**context):
             "papers_fetched": fetch_stats.get("papers_fetched", 0),
             "api_total": fetch_stats.get("api_total", 0),
             "papers_new": fetch_stats.get("papers_new", 0),
+            "papers_revised": fetch_stats.get("papers_revised", 0),
             "pdfs_parsed": fetch_stats.get("pdfs_parsed", 0),
             "pdfs_attempted": fetch_stats.get("pdfs_attempted", 0),
             "papers_stored": fetch_stats.get("papers_stored", 0),
@@ -69,7 +70,7 @@ def generate_daily_report(**context):
                 logger.error(f"Failed to get OpenSearch statistics: {stats_error}")
                 report["opensearch_statistics"] = {"index_name": opensearch_client.index_name, "error": str(stats_error)}
     except Exception as e:
-        logger.error(f"Failed to get statistics: {e}")
+        logger.exception(f"Failed to get statistics: {e}")
         report["error"] = str(e)
 
     logger.info("Daily Ingestion Report:")

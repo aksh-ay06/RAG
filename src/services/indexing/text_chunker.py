@@ -152,8 +152,11 @@ class TextChunker:
             chunk_words = words[chunk_start:chunk_end]
             chunk_text = self._reconstruct_text(chunk_words)
 
-            # O(1) character offsets using precomputed prefix lengths
-            start_char = prefix_len(chunk_start)
+            # O(1) character offsets into the space-joined words (whitespace is
+            # normalized, so these match the original text only when it is singly
+            # spaced). A chunk starts where its first word starts, after the
+            # separator: cumulative[i] already includes that space.
+            start_char = cumulative[chunk_start]
             end_char = prefix_len(chunk_end)
 
             # Calculate overlaps
@@ -323,34 +326,26 @@ class TextChunker:
 
         return filtered
 
+    # "Content" is the label the PDF parser gives text before the first heading
+    # (title block, authors); "Header" is similar. Dropped only on an exact match.
+    _FRONT_MATTER_TITLES = {"content", "header"}
+    # Words that mark a short title as author/submission metadata.
+    _METADATA_TITLE_WORDS = {
+        "author", "authors", "affiliation", "affiliations", "email", "arxiv",
+        "preprint", "submitted", "received", "accepted",
+    }
+
     def _is_metadata_section(self, section_title: str) -> bool:
-        """Check if a section title indicates metadata/header content."""
+        """Check if a section title indicates metadata/header content.
+
+        Matches whole words only: a short real section such as "Data" or "Proof",
+        or "Content Moderation", is content and must be indexed.
+        """
         title_lower = section_title.lower().strip()
-
-        metadata_indicators = [
-            "content",
-            "header",
-            "authors",
-            "author",
-            "affiliation",
-            "email",
-            "arxiv",
-            "preprint",
-            "submitted",
-            "received",
-            "accepted",
-        ]
-
-        # Exact matches or very short titles that are likely metadata
-        if title_lower in metadata_indicators or len(title_lower) < 5:
+        if title_lower in self._FRONT_MATTER_TITLES:
             return True
-
-        # Check if title contains only metadata indicators
-        for indicator in metadata_indicators:
-            if indicator in title_lower and len(title_lower) < 20:
-                return True
-
-        return False
+        words = set(re.findall(r"[a-z]+", title_lower))
+        return len(title_lower) < 20 and bool(words & self._METADATA_TITLE_WORDS)
 
     def _is_duplicate_abstract(self, content: str, abstract: str, abstract_words: set) -> bool:
         """Check if section content is a duplicate of the abstract."""

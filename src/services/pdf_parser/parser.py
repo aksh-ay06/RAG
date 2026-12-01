@@ -41,5 +41,5 @@ class PDFParserService:
         except (PDFValidationError, PDFParsingException):
             raise
         except Exception as e:
-            logger.error(f"Docling parsing error for {pdf_path.name}: {e}")
+            logger.exception(f"Docling parsing error for {pdf_path.name}: {e}")
             raise PDFParsingException(f"Docling parsing error for {pdf_path.name}: {e}")

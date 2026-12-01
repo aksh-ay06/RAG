@@ -27,7 +27,7 @@ class LangfuseTracer:
                 )
                 logger.info(f"Langfuse tracing initialized (host: {self.settings.host})")
             except Exception as e:
-                logger.error(f"Failed to initialize Langfuse: {e}")
+                logger.warning(f"Failed to initialize Langfuse: {e}")
                 self.client = None
         else:
             logger.info("Langfuse tracing disabled or missing credentials")
@@ -56,8 +56,11 @@ class LangfuseTracer:
             yield None
             return
 
+        # Only trace creation is guarded. The yield must stay outside the try: an
+        # exception raised by the caller's code is thrown in at the yield, and
+        # catching it there and yielding again raises "generator didn't stop after
+        # throw()", replacing the caller's error (e.g. an HTTP 503) with a 500.
         try:
-            # Create a trace using v2 API
             trace = self.client.trace(
                 name="rag_request",
                 input={"query": query},
@@ -65,10 +68,10 @@ class LangfuseTracer:
                 user_id=user_id,
                 session_id=session_id,
             )
-            yield trace
-        except Exception as e:
-            logger.error(f"Error creating Langfuse trace: {e}")
-            yield None
+        except Exception:
+            logger.warning("Error creating Langfuse trace; continuing without tracing", exc_info=False)
+            trace = None
+        yield trace
 
     def create_span(
         self,
@@ -101,7 +104,7 @@ class LangfuseTracer:
                 metadata=metadata or {},
             )
         except Exception as e:
-            logger.error(f"Error creating span {name}: {e}")
+            logger.warning(f"Error creating span {name}: {e}")
             return None
 
     def create_generation(
@@ -144,7 +147,7 @@ class LangfuseTracer:
                 usage=usage,
             )
         except Exception as e:
-            logger.error(f"Error creating generation {name}: {e}")
+            logger.warning(f"Error creating generation {name}: {e}")
             return None
 
     def score_trace(
@@ -175,7 +178,7 @@ class LangfuseTracer:
                 comment=comment,
             )
         except Exception as e:
-            logger.error(f"Error scoring trace: {e}")
+            logger.warning(f"Error scoring trace: {e}")
 
     def update_span(
         self,
@@ -210,7 +213,7 @@ class LangfuseTracer:
             if status_message:
                 span.update(status_message=status_message)
         except Exception as e:
-            logger.error(f"Error updating span: {e}")
+            logger.warning(f"Error updating span: {e}")
 
     def end_span(self, span, output: Optional[Any] = None, metadata: Optional[Dict[str, Any]] = None):
         """
@@ -232,7 +235,7 @@ class LangfuseTracer:
             # End the span to capture proper timing
             span.end()
         except Exception as e:
-            logger.error(f"Error ending span: {e}")
+            logger.warning(f"Error ending span: {e}")
 
     def flush(self):
         """Flush any pending traces."""
@@ -240,7 +243,7 @@ class LangfuseTracer:
             try:
                 self.client.flush()
             except Exception as e:
-                logger.error(f"Error flushing Langfuse: {e}")
+                logger.warning(f"Error flushing Langfuse: {e}")
 
     def shutdown(self):
         """Shutdown the Langfuse client."""
@@ -249,4 +252,4 @@ class LangfuseTracer:
                 self.client.flush()
                 self.client.shutdown()
             except Exception as e:
-                logger.error(f"Error shutting down Langfuse: {e}")
+                logger.warning(f"Error shutting down Langfuse: {e}")

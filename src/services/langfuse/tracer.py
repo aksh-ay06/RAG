@@ -7,6 +7,19 @@ from typing import Any, Dict, List, Optional
 from .client import LangfuseTracer
 
 
+class EmbeddingOutcome:
+    """Result of a traced embedding call (success unless ``fail`` is called)."""
+
+    def __init__(self):
+        self.error: Optional[str] = None
+
+    def fail(self, error: Exception) -> None:
+        self.error = str(error)
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"success": self.error is None, **({"error": self.error} if self.error else {})}
+
+
 class RAGTracer:
     """Clean, purpose-built tracer for RAG operations."""
 
@@ -14,26 +27,31 @@ class RAGTracer:
         self.tracer = tracer
 
     @contextmanager
-    def trace_request(self, user_id: str, query: str):
-        """Main request trace context manager."""
+    def trace_request(self, query: str, session_id: str, user_id: str = "api_user"):
+        """Main request trace, grouped in Langfuse by the conversation's session ID."""
         with self.tracer.trace_rag_request(
-            query=query, user_id=user_id, session_id=f"session_{user_id}", metadata={"simplified_tracing": True}
+            query=query, user_id=user_id, session_id=session_id, metadata={"simplified_tracing": True}
         ) as trace:
             yield trace
 
     @contextmanager
     def trace_embedding(self, trace, query: str):
-        """Query embedding operation with timing."""
-        start_time = time.time()
+        """Query embedding operation with timing.
+
+        Yields an ``EmbeddingOutcome``; call ``.fail(error)`` on it if embedding
+        failed, so the span records the failure instead of success.
+        """
+        start_time = time.monotonic()
         span = self.tracer.create_span(
             trace=trace, name="query_embedding", input_data={"query": query, "query_length": len(query)}
         )
+        outcome = EmbeddingOutcome()
         try:
-            yield span
+            yield outcome
         finally:
-            duration = time.time() - start_time
             if span:
-                self.tracer.update_span(span=span, output={"embedding_duration_ms": round(duration * 1000, 2), "success": True})
+                duration_ms = round((time.monotonic() - start_time) * 1000, 2)
+                self.tracer.update_span(span=span, output={"embedding_duration_ms": duration_ms, **outcome.as_dict()})
                 span.end()
 
     @contextmanager

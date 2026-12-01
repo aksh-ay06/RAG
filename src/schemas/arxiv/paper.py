@@ -8,7 +8,8 @@ from pydantic import BaseModel, Field
 class ArxivPaper(BaseModel):
     """Schema for arXiv API response data."""
 
-    arxiv_id: str = Field(..., description="arXiv paper ID")
+    arxiv_id: str = Field(..., description="arXiv paper ID without version suffix, e.g. 2401.00001")
+    version: Optional[int] = Field(None, description="Revision number from the ID suffix (v2 -> 2)")
     title: str = Field(..., description="Paper title")
     authors: List[str] = Field(..., description="List of author names")
     abstract: str = Field(..., description="Paper abstract")
@@ -31,10 +32,12 @@ class PaperBase(BaseModel):
 class PaperCreate(PaperBase):
     """Schema for creating a paper with optional parsed content."""
 
+    arxiv_version: Optional[int] = Field(None, description="Latest revision number seen")
+
     # Parsed PDF content (optional - added when PDF is processed)
     raw_text: Optional[str] = Field(None, description="Full raw text extracted from PDF")
     sections: Optional[List[Dict[str, Any]]] = Field(None, description="List of sections with titles and content")
-    references: Optional[List[Dict[str, Any]]] = Field(None, description="List of references if extracted")
+    references: Optional[List[Any]] = Field(None, description="List of references if extracted")
 
     # PDF processing metadata (optional)
     parser_used: Optional[str] = Field(None, description="Which parser was used (DOCLING, GROBID, etc.)")
@@ -51,7 +54,7 @@ class PaperResponse(PaperBase):
     # Parsed PDF content (optional fields)
     raw_text: Optional[str] = Field(None, description="Full raw text extracted from PDF")
     sections: Optional[List[Dict[str, Any]]] = Field(None, description="List of sections with titles and content")
-    references: Optional[List[Dict[str, Any]]] = Field(None, description="List of references if extracted")
+    references: Optional[List[Any]] = Field(None, description="List of references if extracted")
 
     # PDF processing metadata
     parser_used: Optional[str] = Field(None, description="Which parser was used")

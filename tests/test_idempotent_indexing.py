@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 
 import opensearchpy.helpers
 import pytest
-
 from src.services.indexing.hybrid_indexer import HybridIndexingService
 from src.services.indexing.text_chunker import TextChunker
 from src.services.opensearch.client import OpenSearchClient
@@ -35,9 +34,15 @@ class InMemoryCluster:
 
     def delete_by_query(self, index, body, refresh=False, conflicts=None):
         query = body["query"]["bool"]
-        arxiv_id = query["filter"][0]["term"]["arxiv_id"]
+        should = query["filter"][0]["bool"]["should"]
+        exact = next(c["term"]["arxiv_id"] for c in should if "term" in c)
+        prefix = next(c["prefix"]["arxiv_id"] for c in should if "prefix" in c)
         keep = set(query["must_not"][0]["ids"]["values"]) if "must_not" in query else set()
-        doomed = [i for i, d in self.docs.items() if d["arxiv_id"] == arxiv_id and i not in keep]
+
+        def same_paper(doc):
+            return doc["arxiv_id"] == exact or doc["arxiv_id"].startswith(prefix)
+
+        doomed = [i for i, d in self.docs.items() if same_paper(d) and i not in keep]
         for doc_id in doomed:
             del self.docs[doc_id]
         return {"deleted": len(doomed)}
@@ -55,12 +60,13 @@ def cluster(monkeypatch):
 
 def make_service(cluster) -> HybridIndexingService:
     settings = SimpleNamespace(
-        opensearch=SimpleNamespace(index_name="arxiv-papers", chunk_index_suffix="chunks", use_ssl=False)
+        opensearch=SimpleNamespace(index_name="arxiv-papers", chunk_index_suffix="chunks", use_ssl=False, timeout_seconds=1)
     )
     opensearch = OpenSearchClient(host="http://opensearch.invalid:9200", settings=settings)
     opensearch.client = cluster
 
     embeddings = AsyncMock()
+    embeddings.model = "test-embedding-model"
     embeddings.embed_passages.side_effect = lambda texts, batch_size: [[0.1] * 4 for _ in texts]
 
     chunker = TextChunker(chunk_size=50, overlap_size=10, min_chunk_size=10)
@@ -120,6 +126,19 @@ async def test_legacy_auto_id_chunks_are_cleaned_up_and_other_papers_untouched(c
 
     assert "auto-generated-legacy-id" not in cluster.docs
     assert "other-paper-chunk" in cluster.docs
+
+
+async def test_chunks_under_legacy_versioned_id_are_replaced(cluster):
+    """Chunks indexed before IDs were normalized ("2401.00001v1") must not linger
+    as duplicates once the paper is re-indexed as "2401.00001"."""
+    cluster.docs["2401.00001v1:0"] = {"arxiv_id": "2401.00001v1", "chunk_index": 0}
+    cluster.docs["2401.000011:0"] = {"arxiv_id": "2401.000011", "chunk_index": 0}  # different paper
+    service = make_service(cluster)
+
+    await service.index_paper(paper())
+
+    assert "2401.00001v1:0" not in cluster.docs
+    assert "2401.000011:0" in cluster.docs
 
 
 async def test_embedding_failure_keeps_previous_version_searchable(cluster):

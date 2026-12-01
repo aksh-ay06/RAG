@@ -21,14 +21,12 @@ def setup_environment():
             session.execute(text("SELECT 1"))
             logger.info("Database connection verified")
 
-        try:
-            health = opensearch_client.client.cluster.health()
-            if health["status"] in ["green", "yellow", "red"]:
-                logger.info(f"OpenSearch hybrid client connected (cluster status: {health['status']})")
-            else:
-                raise Exception(f"OpenSearch cluster unhealthy: {health['status']}")
-        except Exception as e:
-            raise Exception(f"OpenSearch hybrid client connection failed: {e}")
+        # Red means some primary shards are unassigned: writes would fail or be
+        # lost, so stop here rather than run the pipeline against it.
+        health = opensearch_client.client.cluster.health()
+        if health["status"] not in ("green", "yellow"):
+            raise RuntimeError(f"OpenSearch cluster is {health['status']}; refusing to ingest")
+        logger.info(f"OpenSearch connected (cluster status: {health['status']})")
 
         setup_results = opensearch_client.setup_indices(force=False)
         if setup_results.get("hybrid_index"):
@@ -49,6 +47,5 @@ def setup_environment():
         return {"status": "success", "message": "Environment setup completed"}
 
     except Exception as e:
-        error_msg = f"Environment setup failed: {str(e)}"
-        logger.error(error_msg)
-        raise Exception(error_msg)
+        logger.exception("Environment setup failed")
+        raise RuntimeError(f"Environment setup failed: {e}") from e

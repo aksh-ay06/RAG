@@ -129,7 +129,13 @@ Open http://localhost:7861 and start asking questions.
 | Airflow | http://localhost:8080 |
 | Langfuse traces | http://localhost:3000 |
 
-The only external dependency is a free [Jina AI](https://jina.ai/) API key for embeddings.
+The only external dependency is a free [Jina AI](https://jina.ai/) API key for embeddings. Without one, the API still runs and answers with keyword (BM25) search only.
+
+A few operational notes:
+
+- Database migrations (Alembic) run automatically as the `migrate` service before the API and Airflow start. When running the API outside Docker, run `make migrate` first.
+- To rebuild the search index from PostgreSQL, for example after changing chunking or the embedding model, trigger the `arxiv_reindex_all` DAG in Airflow. Search stays up while it runs.
+- The default passwords are for local use. Set `POSTGRES_PASSWORD` and `AIRFLOW_ADMIN_PASSWORD` in `.env` for anything shared; `ENVIRONMENT=production` refuses to start with the development defaults.
 
 ---
 
