@@ -3,13 +3,14 @@ import logging
 import os
 import time
 import xml.etree.ElementTree as ET
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import cached_property
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import AsyncIterator, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlencode
 
 import httpx
+from dateutil import parser as date_parser
 from src.config import ArxivSettings
 from src.exceptions import ArxivAPIException, ArxivAPITimeoutError, ArxivParseError, PDFDownloadException, PDFDownloadTimeoutError
 from src.schemas.arxiv.paper import ArxivPaper
@@ -18,6 +19,21 @@ from src.utils.arxiv_ids import split_version, strip_version
 logger = logging.getLogger(__name__)
 
 _MAX_EMPTY_PAGE_RETRIES = 2
+_API_MAX_RESULTS = 30_000  # the API rejects start/max_results beyond this
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Treat naive datetimes as UTC so they compare with API timestamps."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _parse_api_date(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return _as_utc(date_parser.isoparse(value))
+    except ValueError:
+        return None
 
 
 class ArxivClient:
@@ -177,7 +193,6 @@ class ArxivClient:
         :param max_papers: Safety cap on papers returned (defaults to settings.max_window_papers)
         :returns: (unique papers fetched, total reported by the API)
         """
-        page_size = min(page_size or self._settings.page_size, 2000)
         max_papers = max_papers or self._settings.max_window_papers
         search_query = (
             f"cat:{self.search_category} AND "
@@ -186,38 +201,10 @@ class ArxivClient:
 
         papers: Dict[str, ArxivPaper] = {}
         total = 0
-        start = 0
-        empty_page_retries = 0
-
-        while True:
-            params = {
-                "search_query": search_query,
-                "start": start,
-                "max_results": page_size,
-                "sortBy": "submittedDate",
-                "sortOrder": "ascending",
-            }
-            xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]')}")
-            page = self._parse_response(xml_data)
-            total = self._parse_total_results(xml_data)
-
-            if not page:
-                # The arXiv API intermittently returns an empty page before the end
-                # of the results; retry before concluding the window is exhausted.
-                if start < total and empty_page_retries < _MAX_EMPTY_PAGE_RETRIES:
-                    empty_page_retries += 1
-                    logger.warning(f"Empty arXiv page at start={start} of {total}; retrying")
-                    continue
-                break
-
-            empty_page_retries = 0
+        async for page, total in self._iter_pages(search_query, "submittedDate", "ascending", page_size):
             for paper in page:
                 papers.setdefault(paper.arxiv_id, paper)
-            start += len(page)
-
-            if start >= total:
-                break
-            if len(papers) >= max_papers:
+            if len(papers) >= max_papers and len(papers) < total:
                 logger.warning(
                     f"Stopped after {len(papers)} papers (cap {max_papers}) of {total} in window "
                     f"{from_dt:%Y-%m-%d %H:%M} to {to_dt:%Y-%m-%d %H:%M}; the rest are not ingested this run"
@@ -230,6 +217,77 @@ class ArxivClient:
             logger.info(f"Fetched all {total} papers in window {from_dt:%Y-%m-%d %H:%M} to {to_dt:%Y-%m-%d %H:%M}")
 
         return list(papers.values()), total
+
+    async def fetch_recently_updated(
+        self,
+        since: datetime,
+        page_size: Optional[int] = None,
+        max_papers: Optional[int] = None,
+    ) -> List[ArxivPaper]:
+        """Papers in the category whose latest version was submitted at or after ``since``.
+
+        Catches revisions of papers submitted long ago, which a submittedDate window
+        never sees (submittedDate is the v1 date). The API has no last-updated
+        filter, only a sort order, so this pages newest-updated first and stops at
+        the first entry older than ``since``. Updates announced while paging push
+        entries further down, so they may be seen twice (deduplicated), never skipped.
+
+        :returns: Papers updated since ``since``, newest first (deduplicated)
+        """
+        max_papers = max_papers or self._settings.max_window_papers
+        since = _as_utc(since)
+        papers: Dict[str, ArxivPaper] = {}
+
+        async for page, _ in self._iter_pages(f"cat:{self.search_category}", "lastUpdatedDate", "descending", page_size):
+            reached_older = False
+            for paper in page:
+                updated = _parse_api_date(paper.updated_date)
+                if updated is None or updated < since:
+                    reached_older = True
+                    break
+                papers.setdefault(paper.arxiv_id, paper)
+            if reached_older:
+                break
+            if len(papers) >= max_papers:
+                logger.warning(f"Stopped after {len(papers)} recently updated papers (cap {max_papers}); older updates not checked")
+                break
+
+        logger.info(f"{len(papers)} {self.search_category} papers updated since {since:%Y-%m-%d %H:%M} UTC")
+        return list(papers.values())
+
+    async def _iter_pages(
+        self, search_query: str, sort_by: str, sort_order: str, page_size: Optional[int] = None
+    ) -> AsyncIterator[Tuple[List[ArxivPaper], int]]:
+        """Yield ``(page, total)`` for a query until ``totalResults`` is reached.
+
+        The arXiv API intermittently returns an empty page before the end of the
+        results; such pages are retried before concluding the results are exhausted.
+        Stops at the API's limit of 30,000 results per query.
+        """
+        page_size = min(page_size or self._settings.page_size, 2000)
+        start = 0
+        empty_page_retries = 0
+
+        while start < _API_MAX_RESULTS:
+            params = {"search_query": search_query, "start": start, "max_results": page_size, "sortBy": sort_by, "sortOrder": sort_order}
+            xml_data = await self._rate_limited_get(f"{self.base_url}?{urlencode(params, quote_via=quote, safe=':+[]')}")
+            page = self._parse_response(xml_data)
+            total = self._parse_total_results(xml_data)
+
+            if not page:
+                if start < total and empty_page_retries < _MAX_EMPTY_PAGE_RETRIES:
+                    empty_page_retries += 1
+                    logger.warning(f"Empty arXiv page at start={start} of {total}; retrying")
+                    continue
+                # Still report the total, so callers can log a shortfall.
+                yield [], total
+                return
+
+            empty_page_retries = 0
+            yield page, total
+            start += len(page)
+            if start >= total:
+                return
 
     async def _throttle(self) -> None:
         """Wait until at least ``rate_limit_delay`` has passed since the previous
@@ -348,6 +406,7 @@ class ArxivClient:
             authors = self._get_authors(entry)
             abstract = self._get_text(entry, "atom:summary", clean_newlines=True)
             published = self._get_text(entry, "atom:published")
+            updated = self._get_text(entry, "atom:updated")
             categories = self._get_categories(entry)
             pdf_url = self._get_pdf_url(entry)
 
@@ -358,6 +417,7 @@ class ArxivClient:
                 authors=authors,
                 abstract=abstract,
                 published_date=published,
+                updated_date=updated or None,
                 categories=categories,
                 pdf_url=pdf_url,
             )

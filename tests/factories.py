@@ -21,7 +21,15 @@ def sqlite_session() -> Session:
     return sessionmaker(bind=engine, expire_on_commit=False)()
 
 
-def api_paper(arxiv_id: str, day: int = 27, version: Optional[int] = None, title: Optional[str] = None) -> ArxivPaper:
+def api_paper(
+    arxiv_id: str,
+    day: int = 27,
+    version: Optional[int] = None,
+    title: Optional[str] = None,
+    updated: Optional[str] = None,
+) -> ArxivPaper:
+    """A paper as the arXiv API returns it. ``day`` is the v1 submission day in
+    November 2026; ``updated`` is the ISO date of the latest revision."""
     return ArxivPaper(
         arxiv_id=arxiv_id,
         version=version,
@@ -30,6 +38,7 @@ def api_paper(arxiv_id: str, day: int = 27, version: Optional[int] = None, title
         abstract="Abstract",
         categories=["cs.AI"],
         published_date=f"2026-11-{day:02d}T10:00:00Z",
+        updated_date=updated,
         pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
     )
 
@@ -46,18 +55,26 @@ def make_fetcher(
     failures: Optional[Dict[str, Exception]] = None,
     max_pdfs_per_run: int = 10,
     max_pdf_attempts: int = 3,
+    updated_papers: Optional[List[ArxivPaper]] = None,
+    fetch_revisions: bool = True,
 ) -> MetadataFetcher:
-    """MetadataFetcher whose arXiv API returns ``window_papers`` and whose PDF
+    """MetadataFetcher whose arXiv API returns ``window_papers`` for the submission
+    window and ``updated_papers`` for the recently-updated feed, and whose PDF
     pipeline parses every paper except those in ``failures`` (which fail with the
     given exception)."""
     failures = failures or {}
     arxiv_client = MagicMock()
     arxiv_client.fetch_papers_in_window = AsyncMock(return_value=(window_papers, len(window_papers)))
+    arxiv_client.fetch_recently_updated = AsyncMock(return_value=updated_papers or [])
     fetcher = MetadataFetcher(
         arxiv_client=arxiv_client,
         pdf_parser=MagicMock(),
         pdf_cache_dir=Path("unused"),
-        settings=SimpleNamespace(arxiv=SimpleNamespace(max_pdfs_per_run=max_pdfs_per_run, max_pdf_attempts=max_pdf_attempts)),
+        settings=SimpleNamespace(
+            arxiv=SimpleNamespace(
+                max_pdfs_per_run=max_pdfs_per_run, max_pdf_attempts=max_pdf_attempts, fetch_revisions=fetch_revisions
+            )
+        ),
     )
 
     async def process(papers):
