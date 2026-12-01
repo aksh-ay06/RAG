@@ -1,0 +1,160 @@
+"""The RAG pipeline shared by the /ask and /stream endpoints.
+
+retrieve -> build prompt -> generate -> persist. The routers only adapt it to
+their response format (one JSON response vs. server-sent events).
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import AsyncIterator, Dict, List, Optional, Tuple
+
+from src.exceptions import OllamaException
+from src.schemas.api.ask import AskRequest, AskResponse
+from src.services.cache.client import CacheClient
+from src.services.embeddings.jina_client import JinaEmbeddingsClient
+from src.services.langfuse.tracer import RAGTracer
+from src.services.ollama.client import OllamaClient
+from src.services.ollama.prompts import get_prompt_builder
+from src.services.opensearch.client import OpenSearchClient
+from src.utils.arxiv_ids import pdf_url
+
+logger = logging.getLogger(__name__)
+
+NO_RESULTS_ANSWER = "I couldn't find any relevant information in the papers to answer your question."
+
+
+@dataclass
+class Retrieval:
+    chunks: List[Dict[str, str]]
+    sources: List[str]
+    search_mode: str  # the mode actually used: "hybrid", or "bm25" if embeddings were unavailable
+
+
+class RAGService:
+    def __init__(
+        self,
+        opensearch: OpenSearchClient,
+        embeddings: Optional[JinaEmbeddingsClient],
+        llm: OllamaClient,
+        cache: Optional[CacheClient],
+        tracer: RAGTracer,
+    ):
+        self.opensearch = opensearch
+        self.embeddings = embeddings
+        self.llm = llm
+        self.cache = cache
+        self.tracer = tracer
+
+    async def load_context(self, request: AskRequest, session_id: str, has_session: bool) -> Tuple[List[dict], Optional[AskResponse]]:
+        """Session history for session requests, or a cached answer for stateless ones.
+
+        The cache fails open, so neither lookup can fail the request.
+        """
+        if not self.cache:
+            return [], None
+        try:
+            if has_session:
+                return await self.cache.get_session_history(session_id), None
+            return [], await self.cache.find_cached_response(request)
+        except Exception as e:
+            # CacheClient already fails open; this guards the request against any
+            # other cache implementation or bug. The cache is never worth a failure.
+            logger.warning(f"Cache unavailable while loading context, continuing without it: {e}")
+            return [], None
+
+    async def retrieve(self, request: AskRequest, trace=None) -> Retrieval:
+        """Find the chunks to answer from.
+
+        Hybrid search degrades to BM25 when embeddings are unavailable.
+        :raises SearchUnavailableError: if OpenSearch cannot answer
+        """
+        query_embedding = await self._embed_query(request, trace)
+
+        with self.tracer.trace_search(trace, request.query, request.top_k) as search_span:
+            # The OpenSearch client is synchronous; run it off the event loop so a
+            # slow cluster does not stall every other request on this worker.
+            results = await asyncio.to_thread(
+                self.opensearch.search_unified,
+                query=request.query,
+                query_embedding=query_embedding,
+                size=request.top_k,
+                from_=0,
+                categories=request.categories,
+                use_hybrid=query_embedding is not None,
+                min_score=0.0,
+            )
+            hits = results.get("hits", [])
+            chunks = [{"arxiv_id": hit.get("arxiv_id", ""), "chunk_text": hit.get("chunk_text", hit.get("abstract", ""))} for hit in hits]
+            arxiv_ids = [chunk["arxiv_id"] for chunk in chunks if chunk["arxiv_id"]]
+            self.tracer.end_search(search_span, chunks, arxiv_ids, results.get("total", 0))
+
+        return Retrieval(
+            chunks=chunks,
+            sources=list(dict.fromkeys(pdf_url(arxiv_id) for arxiv_id in arxiv_ids)),  # dedupe, keep rank order
+            search_mode="hybrid" if query_embedding is not None else "bm25",
+        )
+
+    async def _embed_query(self, request: AskRequest, trace) -> Optional[List[float]]:
+        if not (request.use_hybrid and self.embeddings):
+            return None
+        with self.tracer.trace_embedding(trace, request.query) as outcome:
+            try:
+                return await self.embeddings.embed_query(request.query)
+            except Exception as e:
+                logger.warning(f"Query embedding failed, falling back to BM25: {e}")
+                outcome.fail(e)
+                return None
+
+    def build_prompt(self, request: AskRequest, chunks: List[Dict[str, str]], history: List[dict], trace=None) -> str:
+        with self.tracer.trace_prompt_construction(trace, chunks) as prompt_span:
+            prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, history or None)
+            self.tracer.end_prompt(prompt_span, prompt)
+        return prompt
+
+    async def generate(self, request: AskRequest, prompt: str, trace=None) -> str:
+        """Generate an answer from exactly ``prompt`` (the prompt that was traced)."""
+        with self.tracer.trace_generation(trace, request.model, prompt) as gen_span:
+            response = await self.llm.generate(model=request.model, prompt=prompt, options=self.llm.generation_options)
+            if not response or "response" not in response:
+                raise OllamaException("Ollama returned no response")
+            answer = response["response"]
+            self.tracer.end_generation(gen_span, answer, request.model)
+        return answer
+
+    async def generate_stream(self, request: AskRequest, prompt: str, trace=None) -> AsyncIterator[str]:
+        """Stream answer tokens generated from exactly ``prompt``.
+
+        :raises OllamaException: if the stream fails or ends before completion
+        """
+        with self.tracer.trace_generation(trace, request.model, prompt) as gen_span:
+            answer = ""
+            completed = False
+            async for chunk in self.llm.generate_stream(model=request.model, prompt=prompt, options=self.llm.generation_options):
+                if chunk.get("response"):
+                    answer += chunk["response"]
+                    yield chunk["response"]
+                if chunk.get("done"):
+                    completed = True
+                    break
+            if not completed:
+                raise OllamaException("Ollama stream ended before completion")
+            self.tracer.end_generation(gen_span, answer, request.model)
+
+    async def persist(self, request: AskRequest, response: AskResponse, session_id: str, has_session: bool) -> None:
+        """Record the turn in session history and, for stateless requests, the answer cache.
+
+        Awaited (not fire-and-forget) so the write cannot be lost to task garbage
+        collection or a client disconnect; Redis timeouts keep it short.
+        """
+        if not self.cache:
+            return
+        try:
+            await self.cache.append_to_session_history(session_id, request.query, response.answer)
+        except Exception as e:
+            logger.warning(f"Could not record session history for {session_id}: {e}")
+        if not has_session:
+            try:
+                await self.cache.store_response(request, response)
+            except Exception as e:
+                logger.warning(f"Could not cache response: {e}")

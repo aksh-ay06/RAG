@@ -14,7 +14,6 @@ class ParsingException(Exception):
     """Base exception for parsing-related errors."""
 
 
-# Week 2: PDF parsing exceptions (implemented)
 class PDFParsingException(ParsingException):
     """Base exception for PDF parsing-related errors."""
 
@@ -46,12 +45,18 @@ class PDFCacheException(Exception):
     """Exception raised for PDF cache-related errors."""
 
 
-# Week 3+: OpenSearch exceptions (placeholders for Week 1)
 class OpenSearchException(Exception):
     """Base exception for OpenSearch-related errors."""
 
 
-# Week 2+: ArXiv API exceptions
+class SearchUnavailableError(OpenSearchException):
+    """The search cluster could not answer (down, timing out, or erroring).
+
+    Distinct from an empty result: callers must report an outage (HTTP 503), not
+    "no relevant papers found".
+    """
+
+
 class ArxivAPIException(Exception):
     """Base exception for arXiv API-related errors."""
 
@@ -68,7 +73,6 @@ class ArxivParseError(ArxivAPIException):
     """Exception raised when arXiv API response parsing fails."""
 
 
-# Week 2+: Metadata fetching exceptions
 class MetadataFetchingException(Exception):
     """Base exception for metadata fetching pipeline errors."""
 

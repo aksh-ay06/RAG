@@ -61,7 +61,7 @@ def cluster(monkeypatch):
 
 def make_service(cluster) -> HybridIndexingService:
     settings = SimpleNamespace(
-        opensearch=SimpleNamespace(index_name="arxiv-papers", chunk_index_suffix="chunks", use_ssl=False)
+        opensearch=SimpleNamespace(index_name="arxiv-papers", chunk_index_suffix="chunks", use_ssl=False, timeout_seconds=1)
     )
     opensearch = OpenSearchClient(host="http://opensearch.invalid:9200", settings=settings)
     opensearch.client = cluster

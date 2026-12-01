@@ -55,7 +55,10 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # volatile-ttl evicts the keys nearest expiry first. Cached answers (6h TTL)
+    # expire sooner than session histories (24h), so under memory pressure the
+    # disposable cache is shed before users' conversations.
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-ttl
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s

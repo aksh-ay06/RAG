@@ -20,6 +20,10 @@ class OllamaClient:
         """Initialize Ollama client with settings."""
         self.base_url = settings.ollama_host
         self.timeout = httpx.Timeout(float(settings.ollama_timeout))
+        self.health_timeout = httpx.Timeout(float(settings.ollama_health_timeout))
+        # Sampling parameters go under "options" in the Ollama API; top-level keys
+        # such as "temperature" are silently ignored.
+        self.generation_options = {"temperature": settings.ollama_temperature, "top_p": settings.ollama_top_p}
         self.prompt_builder = RAGPromptBuilder()
         self.response_parser = ResponseParser()
 
@@ -31,7 +35,7 @@ class OllamaClient:
             Dictionary with health status information
         """
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
+            async with httpx.AsyncClient(timeout=self.health_timeout) as client:
                 # Check version endpoint for health
                 response = await client.get(f"{self.base_url}/api/version")
 
@@ -184,8 +188,7 @@ class OllamaClient:
                 response = await self.generate(
                     model=model,
                     prompt=prompt_data["prompt"],
-                    temperature=0.7,
-                    top_p=0.9,
+                    options=self.generation_options,
                     format=prompt_data["format"],
                 )
             else:
@@ -196,8 +199,7 @@ class OllamaClient:
                 response = await self.generate(
                     model=model,
                     prompt=prompt,
-                    temperature=0.7,
-                    top_p=0.9,
+                    options=self.generation_options,
                 )
 
             if response and "response" in response:
@@ -263,8 +265,7 @@ class OllamaClient:
             async for chunk in self.generate_stream(
                 model=model,
                 prompt=prompt,
-                temperature=0.7,
-                top_p=0.9,
+                options=self.generation_options,
             ):
                 yield chunk
 

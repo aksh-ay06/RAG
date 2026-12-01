@@ -88,8 +88,15 @@ def make_fake_embeddings():
 
 def make_fake_ollama(answer="This is the generated answer."):
     ollama = AsyncMock()
-    ollama.generate_rag_answer.return_value = {"answer": answer}
+    ollama.generate.return_value = {"response": answer}
+    ollama.generation_options = {}
     return ollama
+
+
+def sent_prompt(ollama) -> str:
+    """The prompt the router actually sent to the LLM."""
+    ollama.generate.assert_awaited_once()
+    return ollama.generate.call_args.kwargs["prompt"]
 
 
 def make_fake_cache():
@@ -355,8 +362,9 @@ async def test_session_history_is_passed_to_llm(base_payload):
     )
     await post_ask(app, {**base_payload, "query": "How does it scale?", "session_id": "s1"})
 
-    ollama.generate_rag_answer.assert_awaited_once()
-    assert ollama.generate_rag_answer.call_args.kwargs["history"] == history
+    prompt = sent_prompt(ollama)
+    assert "What is attention?" in prompt
+    assert "A mechanism for weighting inputs." in prompt
 
 
 async def test_stateless_request_sends_no_history_to_llm(base_payload):
@@ -370,4 +378,4 @@ async def test_stateless_request_sends_no_history_to_llm(base_payload):
     )
     await post_ask(app, base_payload)
 
-    assert ollama.generate_rag_answer.call_args.kwargs["history"] is None
+    assert "Conversation History" not in sent_prompt(ollama)

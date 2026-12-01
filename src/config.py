@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
@@ -107,6 +108,7 @@ class OpenSearchSettings(BaseConfigSettings):
     )
 
     host: str = "http://localhost:9200"
+    timeout_seconds: float = 10.0  # Per-request timeout; a hung cluster fails fast with 503
     use_ssl: bool = False  # Set True with a proper CA cert in staging/production
     index_name: str = "arxiv-papers"
     chunk_index_suffix: str = "chunks"  # Creates single hybrid index: {index_name}-{suffix}
@@ -158,12 +160,17 @@ class RedisSettings(BaseConfigSettings):
     password: str = ""
     db: int = 0
     decode_responses: bool = True
-    socket_timeout: int = 30
-    socket_connect_timeout: int = 30
+    # Redis is optional (answer cache + session history). Short timeouts keep a slow
+    # or unreachable Redis from adding more than about a second to a request; calls
+    # fail open, and the circuit breaker skips Redis entirely while it is failing.
+    socket_timeout: float = 0.5
+    socket_connect_timeout: float = 1.0
+    circuit_breaker_cooldown_seconds: float = 30.0
 
     # Cache settings
     ttl_hours: int = 6  # Cache TTL in hours
     session_ttl_hours: int = 24  # Session history expires after 24 hours of inactivity
+    session_max_messages: int = 10  # History kept per session (5 user/assistant turns)
 
 
 class Settings(BaseConfigSettings):
@@ -179,7 +186,10 @@ class Settings(BaseConfigSettings):
 
     ollama_host: str = "http://localhost:11434"
     ollama_model: str = "llama3.2:1b"
-    ollama_timeout: int = 300
+    ollama_timeout: int = 300  # Generation can legitimately take minutes on CPU
+    ollama_health_timeout: float = 5.0  # Health checks must answer well within the probe timeout
+    ollama_temperature: float = 0.7
+    ollama_top_p: float = 0.9
 
     # Jina AI embeddings configuration
     jina_api_key: str = ""
@@ -199,5 +209,7 @@ class Settings(BaseConfigSettings):
         return v
 
 
+@lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    """Application settings, loaded once per process and shared by every component."""
     return Settings()

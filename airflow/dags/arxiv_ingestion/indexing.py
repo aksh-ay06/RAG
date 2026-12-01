@@ -1,8 +1,10 @@
 import asyncio
 import logging
 
+from src.config import get_settings
 from src.db.factory import make_database
 from src.repositories.paper import PaperRepository
+from src.services.cache.factory import bump_corpus_generation
 from src.services.indexing.factory import make_hybrid_indexing_service
 from src.services.opensearch.factory import make_opensearch_client_fresh
 
@@ -111,6 +113,11 @@ def index_papers_hybrid(**context):
         f"{stats['total_chunks_indexed']} chunks indexed, "
         f"{len(stats['failed_arxiv_ids'])} failed"
     )
+
+    if stats["papers_marked_indexed"]:
+        # The searchable corpus changed: stop serving cached answers built from the
+        # previous version of it.
+        bump_corpus_generation(get_settings())
 
     ti = context.get("ti")
     if ti:

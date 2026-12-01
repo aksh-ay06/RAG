@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import NotFoundError
 from src.config import Settings
+from src.exceptions import SearchUnavailableError
 
 from .index_config_hybrid import ARXIV_PAPERS_CHUNKS_MAPPING, HYBRID_RRF_PIPELINE
 from .query_builder import QueryBuilder
@@ -27,6 +28,7 @@ class OpenSearchClient:
             use_ssl=use_ssl,
             verify_certs=use_ssl,
             ssl_show_warn=use_ssl,
+            timeout=settings.opensearch.timeout_seconds,
         )
 
         logger.info(f"OpenSearch client initialized with host: {host}")
@@ -197,6 +199,7 @@ class OpenSearchClient:
         :param use_hybrid: If True and embedding provided, use hybrid search
         :param min_score: Minimum score threshold
         :returns: Search results
+        :raises SearchUnavailableError: if the cluster cannot answer
         """
         try:
             # If no embedding provided or hybrid disabled, use BM25 only
@@ -214,8 +217,9 @@ class OpenSearchClient:
             )
 
         except Exception as e:
-            logger.error(f"Unified search error: {e}")
-            return {"total": 0, "hits": []}
+            # Never report an outage as "no results": callers turn this into a 503.
+            logger.exception("Unified search failed")
+            raise SearchUnavailableError(f"Search failed: {e}") from e
 
     def _search_bm25_only(
         self, query: str, size: int, from_: int, categories: Optional[List[str]], latest: bool

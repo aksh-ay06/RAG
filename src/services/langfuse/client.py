@@ -56,8 +56,11 @@ class LangfuseTracer:
             yield None
             return
 
+        # Only trace creation is guarded. The yield must stay outside the try: an
+        # exception raised by the caller's code is thrown in at the yield, and
+        # catching it there and yielding again raises "generator didn't stop after
+        # throw()", replacing the caller's error (e.g. an HTTP 503) with a 500.
         try:
-            # Create a trace using v2 API
             trace = self.client.trace(
                 name="rag_request",
                 input={"query": query},
@@ -65,10 +68,10 @@ class LangfuseTracer:
                 user_id=user_id,
                 session_id=session_id,
             )
-            yield trace
-        except Exception as e:
-            logger.error(f"Error creating Langfuse trace: {e}")
-            yield None
+        except Exception:
+            logger.exception("Error creating Langfuse trace; continuing without tracing")
+            trace = None
+        yield trace
 
     def create_span(
         self,

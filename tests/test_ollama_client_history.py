@@ -13,7 +13,15 @@ HISTORY = [
 
 
 def make_client() -> OllamaClient:
-    return OllamaClient(SimpleNamespace(ollama_host="http://ollama.invalid", ollama_timeout=1))
+    return OllamaClient(
+        SimpleNamespace(
+            ollama_host="http://ollama.invalid",
+            ollama_timeout=1,
+            ollama_health_timeout=1,
+            ollama_temperature=0.2,
+            ollama_top_p=0.5,
+        )
+    )
 
 
 async def test_generate_rag_answer_sends_history_in_prompt():
@@ -51,3 +59,15 @@ async def test_prompt_without_history_has_no_history_section():
     await client.generate_rag_answer(query="Q?", chunks=CHUNKS, model="m")
 
     assert "Conversation History" not in client.generate.call_args.kwargs["prompt"]
+
+
+async def test_sampling_parameters_are_sent_as_ollama_options():
+    """Ollama ignores top-level "temperature"; it must be inside "options"."""
+    client = make_client()
+    client.generate = AsyncMock(return_value={"response": "answer"})
+
+    await client.generate_rag_answer(query="Q?", chunks=CHUNKS, model="m")
+
+    kwargs = client.generate.call_args.kwargs
+    assert kwargs["options"] == {"temperature": 0.2, "top_p": 0.5}
+    assert "temperature" not in kwargs
