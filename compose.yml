@@ -25,7 +25,7 @@ services:
       - OPENSEARCH_HOST=http://opensearch:9200
       - OPENSEARCH__HOST=http://opensearch:9200
       - OLLAMA_HOST=http://ollama:11434
-      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@postgres:5432/rag_db
+      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/rag_db
       - LANGFUSE__HOST=http://langfuse:3000
       - REDIS__HOST=redis
     networks:
@@ -43,7 +43,7 @@ services:
     env_file:
       - .env
     environment:
-      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@postgres:5432/rag_db
+      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/rag_db
     restart: "no"
     networks:
       - rag-network
@@ -131,7 +131,7 @@ services:
       - AIRFLOW_HOME=/opt/airflow
       - PYTHONPATH=/opt/airflow/src
       # Container hostnames for Airflow
-      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@postgres:5432/rag_db
+      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/rag_db
       - OPENSEARCH_HOST=http://opensearch:9200
       - OPENSEARCH__HOST=http://opensearch:9200
       - OLLAMA_HOST=http://ollama:11434
@@ -175,7 +175,7 @@ services:
     environment:
       - POSTGRES_DB=rag_db
       - POSTGRES_USER=rag_user
-      - POSTGRES_PASSWORD=rag_password
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-rag_password}  # set in .env outside local development
       - POSTGRES_HOST_AUTH_METHOD=password
       - PGDATA=/var/lib/postgresql/data/pgdata
     ports:

@@ -169,5 +169,5 @@ def verify_hybrid_index(**context):
         return result
 
     except Exception as e:
-        logger.error(f"Failed to verify hybrid index: {e}")
+        logger.exception(f"Failed to verify hybrid index: {e}")
         raise

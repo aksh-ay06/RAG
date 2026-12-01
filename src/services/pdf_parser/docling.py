@@ -79,7 +79,7 @@ class DoclingParser:
         except PDFValidationError:
             raise
         except Exception as e:
-            logger.error(f"Error validating PDF {pdf_path}: {e}")
+            logger.exception(f"Error validating PDF {pdf_path}: {e}")
             raise PDFValidationError(f"Error validating PDF {pdf_path}: {e}")
 
     async def parse_pdf(self, pdf_path: Path) -> PdfContent:

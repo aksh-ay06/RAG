@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock
 
 import opensearchpy.helpers
 import pytest
-
 from src.services.indexing.hybrid_indexer import HybridIndexingService
 from src.services.indexing.text_chunker import TextChunker
 from src.services.opensearch.client import OpenSearchClient
@@ -67,6 +66,7 @@ def make_service(cluster) -> HybridIndexingService:
     opensearch.client = cluster
 
     embeddings = AsyncMock()
+    embeddings.model = "test-embedding-model"
     embeddings.embed_passages.side_effect = lambda texts, batch_size: [[0.1] * 4 for _ in texts]
 
     chunker = TextChunker(chunk_size=50, overlap_size=10, min_chunk_size=10)

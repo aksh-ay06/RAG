@@ -5,7 +5,11 @@ set -e
 echo "Initializing Airflow database..."
 airflow db init
 
-# Create admin user with admin/admin credentials
+# Create the admin user. Set AIRFLOW_ADMIN_PASSWORD in .env; the "admin"
+# fallback is for local development only.
+if [ -z "${AIRFLOW_ADMIN_PASSWORD}" ]; then
+    echo "WARNING: AIRFLOW_ADMIN_PASSWORD is not set; using the development default. Do not expose this instance."
+fi
 echo "Creating admin user..."
 airflow users create \
     --username admin \
@@ -13,7 +17,7 @@ airflow users create \
     --lastname User \
     --role Admin \
     --email admin@example.com \
-    --password admin || echo "Admin user already exists"
+    --password "${AIRFLOW_ADMIN_PASSWORD:-admin}" || echo "Admin user already exists"
 
 # Start webserver in background without --daemon so logs go to stdout
 # and there are no PID file conflicts on container restart

@@ -70,7 +70,7 @@ def generate_daily_report(**context):
                 logger.error(f"Failed to get OpenSearch statistics: {stats_error}")
                 report["opensearch_statistics"] = {"index_name": opensearch_client.index_name, "error": str(stats_error)}
     except Exception as e:
-        logger.error(f"Failed to get statistics: {e}")
+        logger.exception(f"Failed to get statistics: {e}")
         report["error"] = str(e)
 
     logger.info("Daily Ingestion Report:")

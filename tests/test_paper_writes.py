@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 
 import pytest
 from sqlalchemy.exc import IntegrityError
-
 from src.exceptions import PDFDownloadTimeoutError, PDFParsingException, PDFTooManyPagesError, PipelineException
 from src.repositories.paper import PaperRepository
 from src.services.metadata_fetcher import is_permanent_pdf_failure
 from src.utils.arxiv_ids import pdf_url, split_version, strip_version
+
 from tests.factories import api_paper, make_fetcher, parsed, sqlite_session, stored
 
 FROM = datetime(2026, 11, 26, tzinfo=timezone.utc)

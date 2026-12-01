@@ -8,7 +8,7 @@ from opensearchpy.exceptions import NotFoundError
 from src.config import Settings
 from src.exceptions import SearchUnavailableError
 
-from .index_config_hybrid import ARXIV_PAPERS_CHUNKS_MAPPING, HYBRID_RRF_PIPELINE
+from .index_config_hybrid import HYBRID_RRF_PIPELINE, chunks_index_mapping
 from .query_builder import QueryBuilder
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,7 @@ class OpenSearchClient:
             health = self.client.cluster.health()
             return health["status"] in ["green", "yellow"]
         except Exception as e:
-            logger.error(f"Health check failed: {e}")
+            logger.exception(f"Health check failed: {e}")
             return False
 
     def get_index_stats(self) -> Dict[str, Any]:
@@ -60,7 +60,7 @@ class OpenSearchClient:
             }
 
         except Exception as e:
-            logger.error(f"Error getting index stats: {e}")
+            logger.exception(f"Error getting index stats: {e}")
             return {"index_name": self.index_name, "exists": False, "document_count": 0, "error": str(e)}
 
     def setup_indices(self, force: bool = False) -> Dict[str, bool]:
@@ -82,53 +82,46 @@ class OpenSearchClient:
                 logger.info(f"Deleted existing hybrid index: {self.index_name}")
 
             if not self.client.indices.exists(index=self.index_name):
-                self.client.indices.create(index=self.index_name, body=ARXIV_PAPERS_CHUNKS_MAPPING)
+                mapping = chunks_index_mapping(
+                    dimension=self.settings.opensearch.vector_dimension, space_type=self.settings.opensearch.vector_space_type
+                )
+                self.client.indices.create(index=self.index_name, body=mapping)
                 logger.info(f"Created hybrid index: {self.index_name}")
                 return True
 
             logger.info(f"Hybrid index already exists: {self.index_name}")
             return False
 
-        except Exception as e:
-            logger.error(f"Error creating hybrid index: {e}")
+        except Exception:
+            logger.exception("Error creating hybrid index")
             raise
 
     def _create_rrf_pipeline(self, force: bool = False) -> bool:
-        """Create RRF search pipeline for native hybrid search.
+        """Create the RRF search pipeline used by native hybrid search.
 
-        :param force: If True, recreate pipeline even if it exists
-        :returns: True if created, False if already exists
+        Search pipelines live under ``/_search/pipeline`` (not the ingest-pipeline
+        API). PUT creates or replaces, so ``force`` simply rewrites it.
+
+        :returns: True if created or replaced, False if it already existed
         """
-        try:
-            pipeline_id = HYBRID_RRF_PIPELINE["id"]
+        pipeline_id = HYBRID_RRF_PIPELINE["id"]
+        path = f"/_search/pipeline/{pipeline_id}"
 
-            if force:
-                try:
-                    self.client.ingest.get_pipeline(id=pipeline_id)
-                    self.client.ingest.delete_pipeline(id=pipeline_id)
-                    logger.info(f"Deleted existing RRF pipeline: {pipeline_id}")
-                except NotFoundError:
-                    pass
-
+        if not force:
             try:
-                self.client.ingest.get_pipeline(id=pipeline_id)
+                self.client.transport.perform_request("GET", path)
                 logger.info(f"RRF pipeline already exists: {pipeline_id}")
                 return False
             except NotFoundError:
                 pass
-            pipeline_body = {
-                "description": HYBRID_RRF_PIPELINE["description"],
-                "phase_results_processors": HYBRID_RRF_PIPELINE["phase_results_processors"],
-            }
 
-            self.client.transport.perform_request("PUT", f"/_search/pipeline/{pipeline_id}", body=pipeline_body)
-
-            logger.info(f"Created RRF search pipeline: {pipeline_id}")
-            return True
-
-        except Exception as e:
-            logger.error(f"Error creating RRF pipeline: {e}")
-            raise
+        body = {
+            "description": HYBRID_RRF_PIPELINE["description"],
+            "phase_results_processors": HYBRID_RRF_PIPELINE["phase_results_processors"],
+        }
+        self.client.transport.perform_request("PUT", path, body=body)
+        logger.info(f"Created RRF search pipeline: {pipeline_id}")
+        return True
 
     def search_papers(
         self, query: str, size: int = 10, from_: int = 0, categories: Optional[List[str]] = None, latest: bool = True
@@ -174,7 +167,7 @@ class OpenSearchClient:
             return results
 
         except Exception as e:
-            logger.error(f"Vector search error: {e}")
+            logger.exception(f"Vector search error: {e}")
             return {"total": 0, "hits": []}
 
     def search_unified(
@@ -361,7 +354,7 @@ class OpenSearchClient:
             return response["result"] in ["created", "updated"]
 
         except Exception as e:
-            logger.error(f"Error indexing chunk: {e}")
+            logger.exception(f"Error indexing chunk: {e}")
             return False
 
     @staticmethod
@@ -459,7 +452,7 @@ class OpenSearchClient:
             return deleted > 0
 
         except Exception as e:
-            logger.error(f"Error deleting chunks: {e}")
+            logger.exception(f"Error deleting chunks: {e}")
             return False
 
     def get_chunks_by_paper(self, arxiv_id: str) -> List[Dict[str, Any]]:
@@ -487,5 +480,5 @@ class OpenSearchClient:
             return chunks
 
         except Exception as e:
-            logger.error(f"Error getting chunks: {e}")
+            logger.exception(f"Error getting chunks: {e}")
             return []

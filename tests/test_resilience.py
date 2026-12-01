@@ -22,7 +22,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
-
 from src.dependencies import (
     get_cache_client,
     get_database,
@@ -36,7 +35,7 @@ from src.exceptions import OllamaConnectionError, SearchUnavailableError
 from src.routers import hybrid_search, ping
 from src.routers.ask import ask_router, stream_router
 from src.schemas.api.ask import AskRequest, AskResponse
-from src.services.cache.client import CircuitBreaker, CacheClient
+from src.services.cache.client import CacheClient, CircuitBreaker
 from src.services.langfuse.client import LangfuseTracer
 from src.services.langfuse.tracer import RAGTracer
 from src.services.opensearch.client import OpenSearchClient

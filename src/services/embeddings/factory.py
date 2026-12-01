@@ -21,4 +21,6 @@ def make_embeddings_client(settings: Optional[Settings] = None, required: bool =
             raise ValueError("Jina API key is not set (JINA_API_KEY)")
         logger.warning("JINA_API_KEY is not set: hybrid search is disabled, serving BM25-only results")
         return None
-    return JinaEmbeddingsClient(api_key=settings.jina_api_key)
+    return JinaEmbeddingsClient(
+        api_key=settings.jina_api_key, model=settings.jina_model, dimensions=settings.opensearch.vector_dimension
+    )

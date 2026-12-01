@@ -5,10 +5,6 @@ from typing import Any, Dict, List, Optional
 import httpx
 from src.config import Settings
 from src.exceptions import OllamaConnectionError, OllamaException, OllamaTimeoutError
-from src.schemas.ollama import RAGResponse
-from src.services.ollama.prompts import RAGPromptBuilder, ResponseParser
-
-from src.utils.arxiv_ids import pdf_url as arxiv_pdf_url
 
 logger = logging.getLogger(__name__)
 
@@ -24,8 +20,6 @@ class OllamaClient:
         # Sampling parameters go under "options" in the Ollama API; top-level keys
         # such as "temperature" are silently ignored.
         self.generation_options = {"temperature": settings.ollama_temperature, "top_p": settings.ollama_top_p}
-        self.prompt_builder = RAGPromptBuilder()
-        self.response_parser = ResponseParser()
 
     async def health_check(self) -> Dict[str, Any]:
         """
@@ -157,118 +151,3 @@ class OllamaClient:
             raise
         except Exception as e:
             raise OllamaException(f"Error in streaming generation: {e}")
-
-    async def generate_rag_answer(
-        self,
-        query: str,
-        chunks: List[Dict[str, Any]],
-        model: str = "llama3.2",
-        use_structured_output: bool = False,
-        history: Optional[List[Dict[str, str]]] = None,
-    ) -> Dict[str, Any]:
-        """
-        Generate a RAG answer using retrieved chunks.
-
-        Args:
-            query: User's question
-            chunks: Retrieved document chunks with metadata
-            model: Model to use for generation
-            use_structured_output: Whether to use Ollama's structured output feature
-            history: Prior conversation turns (role/content dicts) to include in the prompt
-
-        Returns:
-            Dictionary with answer, sources, confidence, and citations
-        """
-        try:
-            if use_structured_output:
-                # Use structured output with Pydantic model
-                prompt_data = self.prompt_builder.create_structured_prompt(query, chunks, history)
-
-                # Generate with structured format
-                response = await self.generate(
-                    model=model,
-                    prompt=prompt_data["prompt"],
-                    options=self.generation_options,
-                    format=prompt_data["format"],
-                )
-            else:
-                # Fallback to plain text mode
-                prompt = self.prompt_builder.create_rag_prompt(query, chunks, history)
-
-                # Generate without format restrictions
-                response = await self.generate(
-                    model=model,
-                    prompt=prompt,
-                    options=self.generation_options,
-                )
-
-            if response and "response" in response:
-                answer_text = response["response"]
-                logger.debug(f"Raw LLM response: {answer_text[:500]}")
-
-                if use_structured_output:
-                    # Try to parse structured response if enabled
-                    parsed_response = self.response_parser.parse_structured_response(answer_text)
-                    logger.debug(f"Parsed response: {parsed_response}")
-                    return parsed_response
-                else:
-                    # For plain text response, build simple response structure
-                    sources = []
-                    seen_urls = set()
-                    for chunk in chunks:
-                        arxiv_id = chunk.get("arxiv_id")
-                        if arxiv_id:
-                            pdf_url = arxiv_pdf_url(arxiv_id)
-                            if pdf_url not in seen_urls:
-                                sources.append(pdf_url)
-                                seen_urls.add(pdf_url)
-
-                    citations = list(set(chunk.get("arxiv_id") for chunk in chunks if chunk.get("arxiv_id")))
-
-                    return {
-                        "answer": answer_text,
-                        "sources": sources,
-                        "confidence": "medium",
-                        "citations": citations[:5],
-                    }
-            else:
-                raise OllamaException("No response generated from Ollama")
-
-        except Exception as e:
-            logger.error(f"Error generating RAG answer: {e}")
-            raise OllamaException(f"Failed to generate RAG answer: {e}")
-
-    async def generate_rag_answer_stream(
-        self,
-        query: str,
-        chunks: List[Dict[str, Any]],
-        model: str = "llama3.2",
-        history: Optional[List[Dict[str, str]]] = None,
-    ):
-        """
-        Generate a streaming RAG answer using retrieved chunks.
-
-        Args:
-            query: User's question
-            chunks: Retrieved document chunks with metadata
-            model: Model to use for generation
-            history: Prior conversation turns (role/content dicts) to include in the prompt
-
-        Yields:
-            Streaming response chunks with partial answers
-        """
-        try:
-            # Create prompt for streaming (simpler than structured)
-            prompt = self.prompt_builder.create_rag_prompt(query, chunks, history)
-
-            # Stream the response
-            async for chunk in self.generate_stream(
-                model=model,
-                prompt=prompt,
-                options=self.generation_options,
-            ):
-                yield chunk
-
-        except Exception as e:
-            logger.error(f"Error generating streaming RAG answer: {e}")
-            raise OllamaException(f"Failed to generate streaming RAG answer: {e}")

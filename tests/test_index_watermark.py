@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-
 from src.db.interfaces.postgresql import Base
 from src.models.paper import Paper
 from src.repositories.paper import PaperRepository

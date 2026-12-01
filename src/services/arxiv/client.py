@@ -321,10 +321,10 @@ class ArxivClient:
             return papers
 
         except ET.ParseError as e:
-            logger.error(f"Failed to parse arXiv XML response: {e}")
+            logger.exception(f"Failed to parse arXiv XML response: {e}")
             raise ArxivParseError(f"Failed to parse arXiv XML response: {e}")
         except Exception as e:
-            logger.error(f"Unexpected error parsing arXiv response: {e}")
+            logger.exception(f"Unexpected error parsing arXiv response: {e}")
             raise ArxivParseError(f"Unexpected error parsing arXiv response: {e}")
 
     def _parse_single_entry(self, entry: ET.Element) -> Optional[ArxivPaper]:
@@ -363,7 +363,7 @@ class ArxivClient:
             )
 
         except Exception as e:
-            logger.error(f"Failed to parse entry: {e}")
+            logger.exception(f"Failed to parse entry: {e}")
             return None
 
     def _get_text(self, element: ET.Element, path: str, clean_newlines: bool = False) -> str:
@@ -533,7 +533,7 @@ class ArxivClient:
                     logger.info(f"Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    logger.error(f"PDF download failed after {max_retries} attempts due to timeout: {e}")
+                    logger.exception(f"PDF download failed after {max_retries} attempts due to timeout: {e}")
                     raise PDFDownloadTimeoutError(f"PDF download timed out after {max_retries} attempts: {e}")
             except httpx.HTTPError as e:
                 if attempt < max_retries - 1:
@@ -542,10 +542,10 @@ class ArxivClient:
                     logger.info(f"Retrying in {wait_time}s...")
                     await asyncio.sleep(wait_time)
                 else:
-                    logger.error(f"Failed after {max_retries} attempts: {e}")
+                    logger.exception(f"Failed after {max_retries} attempts: {e}")
                     raise PDFDownloadException(f"PDF download failed after {max_retries} attempts: {e}")
             except Exception as e:
-                logger.error(f"Unexpected download error: {e}")
+                logger.exception(f"Unexpected download error: {e}")
                 raise PDFDownloadException(f"Unexpected error during PDF download: {e}")
 
         # Only reached when max_retries < 1 (no attempt made).

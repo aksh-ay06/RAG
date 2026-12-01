@@ -5,10 +5,9 @@ from types import SimpleNamespace
 from typing import Dict, List, Optional
 from unittest.mock import AsyncMock, MagicMock
 
+import src.models.paper  # noqa: F401
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
-
-import src.models.paper  # noqa: F401
 from src.db.interfaces.postgresql import Base
 from src.models.paper import Paper
 from src.schemas.arxiv.paper import ArxivPaper

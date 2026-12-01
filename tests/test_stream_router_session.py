@@ -19,7 +19,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-
 from src.dependencies import (
     get_cache_client,
     get_embeddings_service,
@@ -29,7 +28,6 @@ from src.dependencies import (
 )
 from src.routers.ask import stream_router
 from src.schemas.api.ask import AskResponse
-
 
 # ---------------------------------------------------------------------------
 # Helpers

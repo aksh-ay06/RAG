@@ -6,7 +6,6 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 import pytest
-
 from src.services.arxiv import client as arxiv_module
 from src.services.arxiv.client import ArxivClient
 

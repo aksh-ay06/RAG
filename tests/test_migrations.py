@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
+import src.models.paper  # noqa: F401
 from alembic import command
 from alembic.config import Config
-
-import src.models.paper  # noqa: F401
 from src.db.interfaces.postgresql import Base
 
 ROOT = Path(__file__).resolve().parent.parent

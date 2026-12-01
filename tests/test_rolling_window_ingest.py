@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-
 from src.exceptions import PDFParsingException
 from src.repositories.paper import PaperRepository
+
 from tests.factories import api_paper, make_fetcher, sqlite_session, stored
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "airflow" / "dags"))

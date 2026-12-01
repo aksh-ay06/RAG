@@ -1,10 +1,6 @@
-import json
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-
-from pydantic import ValidationError
-from src.schemas.ollama import RAGResponse
 
 
 class RAGPromptBuilder:
@@ -70,79 +66,6 @@ class RAGPromptBuilder:
         )
 
         return prompt
-
-    def create_structured_prompt(
-        self, query: str, chunks: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None
-    ) -> Dict[str, Any]:
-        """Create a prompt for Ollama with structured output format.
-
-        Args:
-            query: User's question
-            chunks: List of retrieved chunks
-            history: Optional list of prior conversation turns (role/content dicts)
-
-        Returns:
-            Dictionary with prompt and format schema for Ollama
-        """
-        prompt_text = self.create_rag_prompt(query, chunks, history)
-
-        # Return prompt with Pydantic model schema for structured output
-        return {
-            "prompt": prompt_text,
-            "format": RAGResponse.model_json_schema(),
-        }
-
-
-class ResponseParser:
-    """Parser for LLM responses."""
-
-    @staticmethod
-    def parse_structured_response(response: str) -> Dict[str, Any]:
-        """Parse a structured response from Ollama.
-
-        Args:
-            response: Raw LLM response string
-
-        Returns:
-            Dictionary with parsed response
-        """
-        try:
-            # Try to parse as JSON and validate with Pydantic
-            parsed_json = json.loads(response)
-            validated_response = RAGResponse(**parsed_json)
-            return validated_response.model_dump()
-        except (json.JSONDecodeError, ValidationError):
-            # Fallback: try to extract JSON from the response
-            return ResponseParser._extract_json_fallback(response)
-
-    @staticmethod
-    def _extract_json_fallback(response: str) -> Dict[str, Any]:
-        """Extract JSON from response text as fallback.
-
-        Args:
-            response: Raw response text
-
-        Returns:
-            Dictionary with extracted content or fallback
-        """
-        # Scan for the first valid JSON object in the response
-        decoder = json.JSONDecoder()
-        start = response.find("{")
-        while start != -1:
-            try:
-                parsed, _ = decoder.raw_decode(response, start)
-                validated = RAGResponse(**parsed)
-                return validated.model_dump()
-            except (json.JSONDecodeError, ValidationError):
-                start = response.find("{", start + 1)
-
-        # Final fallback: return response as plain text
-        return {
-            "answer": response,
-            "sources": [],
-            "confidence": "low",
-            "citations": [],
-        }
 
 
 @lru_cache(maxsize=1)

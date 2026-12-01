@@ -6,10 +6,9 @@ application startup: several API workers and Airflow running DDL at once could
 race each other.
 """
 
+import src.models.paper  # noqa: F401  registers models on Base.metadata
 from alembic import context
 from sqlalchemy import create_engine, pool, text
-
-import src.models.paper  # noqa: F401  registers models on Base.metadata
 from src.config import get_settings
 from src.db.interfaces.postgresql import Base
 

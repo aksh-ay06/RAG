@@ -4,8 +4,8 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from src.repositories.paper import PaperRepository
+
 from tests.factories import sqlite_session, stored
 from tests.test_index_watermark import add_paper, fake_indexing_service
 

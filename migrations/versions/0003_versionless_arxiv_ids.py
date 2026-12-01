@@ -20,7 +20,6 @@ from collections import defaultdict
 
 import sqlalchemy as sa
 from alembic import op
-
 from src.utils.arxiv_ids import split_version
 
 revision = "0003_versionless_arxiv_ids"

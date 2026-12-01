@@ -1,12 +1,12 @@
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).parent.parent
+DEV_DATABASE_PASSWORD = "rag_password"  # compose default; never acceptable in production
 ENV_FILE_PATH = PROJECT_ROOT / ".env"
 
 
@@ -61,12 +61,6 @@ class ArxivSettings(BaseConfigSettings):
         "arxiv": "http://arxiv.org/schemas/atom",
     }
 
-    @field_validator("pdf_cache_dir")
-    @classmethod
-    def validate_cache_dir(cls, v: str) -> str:
-        os.makedirs(v, exist_ok=True)
-        return v
-
 
 class PDFParserSettings(BaseConfigSettings):
     model_config = SettingsConfigDict(
@@ -120,7 +114,6 @@ class OpenSearchSettings(BaseConfigSettings):
 
     # Hybrid search settings
     rrf_pipeline_name: str = "hybrid-rrf-pipeline"
-    hybrid_search_size_multiplier: int = 2  # Get k*multiplier for better recall
     # Candidates each hybrid subquery retrieves before RRF fusion. Must be constant
     # across pages of the same query; caps how deep hybrid results can be paginated.
     hybrid_pagination_depth: int = 100
@@ -179,7 +172,7 @@ class Settings(BaseConfigSettings):
     environment: Literal["development", "staging", "production"] = "development"
     service_name: str = "rag-api"
 
-    postgres_database_url: str = "postgresql://rag_user:rag_password@localhost:5432/rag_db"
+    postgres_database_url: str = f"postgresql://rag_user:{DEV_DATABASE_PASSWORD}@localhost:5432/rag_db"
     postgres_echo_sql: bool = False
     postgres_pool_size: int = 20
     postgres_max_overflow: int = 0
@@ -193,6 +186,7 @@ class Settings(BaseConfigSettings):
 
     # Jina AI embeddings configuration
     jina_api_key: str = ""
+    jina_model: str = "jina-embeddings-v3"  # Output size is opensearch.vector_dimension
 
     arxiv: ArxivSettings = Field(default_factory=ArxivSettings)
     pdf_parser: PDFParserSettings = Field(default_factory=PDFParserSettings)
@@ -207,6 +201,20 @@ class Settings(BaseConfigSettings):
         if not (v.startswith("postgresql://") or v.startswith("postgresql+psycopg2://")):
             raise ValueError("Database URL must start with 'postgresql://' or 'postgresql+psycopg2://'")
         return v
+
+    @model_validator(mode="after")
+    def reject_development_defaults_in_production(self) -> "Settings":
+        """Fail at startup rather than run production with development defaults."""
+        if self.environment != "production":
+            return self
+        problems = []
+        if self.debug:
+            problems.append("DEBUG must be false")
+        if DEV_DATABASE_PASSWORD in self.postgres_database_url:
+            problems.append("POSTGRES_DATABASE_URL uses the development password")
+        if problems:
+            raise ValueError(f"Unsafe production configuration: {'; '.join(problems)}")
+        return self
 
 
 @lru_cache(maxsize=1)
