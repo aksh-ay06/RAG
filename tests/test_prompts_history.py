@@ -1,7 +1,6 @@
 """Unit tests for RAGPromptBuilder.create_rag_prompt with conversation history."""
 
 import pytest
-
 from src.services.ollama.prompts import RAGPromptBuilder
 
 

@@ -5,7 +5,6 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
 from src.config import RedisSettings
 from src.services.cache.client import CacheClient
 
