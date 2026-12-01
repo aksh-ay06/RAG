@@ -54,6 +54,9 @@ class ArxivSettings(BaseConfigSettings):
     # Failed PDF attempts before a paper leaves the backlog (permanent failures,
     # such as PDFs over the page limit, leave it immediately).
     max_pdf_attempts: int = 3
+    # Also scan for papers *updated* since the window start, so revisions of papers
+    # submitted long ago are applied (their submittedDate is the v1 date).
+    fetch_revisions: bool = True
 
     namespaces: dict = {
         "atom": "http://www.w3.org/2005/Atom",

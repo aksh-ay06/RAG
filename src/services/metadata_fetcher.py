@@ -79,8 +79,11 @@ class MetadataFetcher:
 
         Designed to be run repeatedly over overlapping windows (at-least-once):
         1. Fetch all papers in the window (paginated). Store new papers; for known
-           papers, apply only new revisions (a higher arXiv version). Re-scanning a
-           window therefore costs API calls, not downloads, parsing, or re-embedding.
+           papers, apply only new revisions. Re-scanning a window therefore costs
+           API calls, not downloads, parsing, or re-embedding.
+           Also fetch papers *updated* since the window start, to catch revisions of
+           papers submitted long before the window (whose submittedDate is the v1
+           date). Those apply to stored papers only; old papers are not backfilled.
         2. Download and parse up to ``max_pdfs`` papers from the backlog (no parsed
            PDF yet), newest first, across the whole table. Failures are counted;
            permanent ones and papers over the attempt limit leave the backlog.
@@ -92,10 +95,11 @@ class MetadataFetcher:
         repo = PaperRepository(db_session)
 
         papers, api_total = await self.arxiv_client.fetch_papers_in_window(from_dt, to_dt)
-        metadata_stats = self._store_window_metadata(papers, repo, db_session)
+        updated = await self.arxiv_client.fetch_recently_updated(since=from_dt) if self.settings.arxiv.fetch_revisions else []
+        metadata_stats = self._store_window_metadata(papers, updated, repo, db_session)
         logger.info(
-            f"Window has {len(papers)} papers ({api_total} reported): {metadata_stats['new']} new, "
-            f"{metadata_stats['revised']} revised, {metadata_stats['failed']} failed to store"
+            f"Window has {len(papers)} papers ({api_total} reported), {len(updated)} recently updated: "
+            f"{metadata_stats['new']} new, {metadata_stats['revised']} revised, {metadata_stats['failed']} failed to store"
         )
 
         pdf_stats = {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0, "errors": []}
@@ -108,6 +112,7 @@ class MetadataFetcher:
             "window_to": to_dt.isoformat(),
             "papers_fetched": len(papers),
             "api_total": api_total,
+            "papers_recently_updated": len(updated),
             "papers_new": metadata_stats["new"],
             "papers_revised": metadata_stats["revised"],
             "papers_failed_to_store": metadata_stats["failed"],
@@ -119,20 +124,32 @@ class MetadataFetcher:
             "processing_time": time.monotonic() - started,
         }
 
-    def _store_window_metadata(self, papers: List[ArxivPaper], repo: PaperRepository, session: Session) -> Dict[str, int]:
-        known = repo.get_by_arxiv_ids([paper.arxiv_id for paper in papers])
+    def _store_window_metadata(
+        self, window_papers: List[ArxivPaper], updated_papers: List[ArxivPaper], repo: PaperRepository, session: Session
+    ) -> Dict[str, int]:
+        """Insert new papers from the window; apply newer revisions to stored papers.
+
+        Papers that appear only in the recently-updated feed were submitted before
+        the window: they are revised if already stored, and otherwise ignored.
+        """
+        in_window = {paper.arxiv_id: paper for paper in window_papers}
+        # Same paper in both lists: the updated feed carries its latest revision.
+        candidates = {**in_window, **{paper.arxiv_id: paper for paper in updated_papers}}
+        known = repo.get_by_arxiv_ids(list(candidates))
         stats = {"new": 0, "revised": 0, "failed": 0}
 
-        for paper in papers:
-            existing = known.get(paper.arxiv_id)
+        for arxiv_id, paper in candidates.items():
+            existing = known.get(arxiv_id)
             if existing is None:
+                if arxiv_id not in in_window:
+                    continue  # submitted before the window and never ingested: no backfill
                 action, key = (lambda p=paper: repo.create(self._metadata_only(p))), "new"
-            elif paper.version and paper.version > (existing.arxiv_version or 0):
+            elif is_newer_revision(paper, existing):
                 action, key = (lambda p=paper, row=existing: self._apply_revision(row, p)), "revised"
             else:
                 continue  # already stored at this revision
 
-            if _commit_one(session, action, f"store metadata for {paper.arxiv_id}"):
+            if _commit_one(session, action, f"store metadata for {arxiv_id}"):
                 stats[key] += 1
             else:
                 stats["failed"] += 1
@@ -145,6 +162,7 @@ class MetadataFetcher:
         The old parsed text is kept (and stays searchable) until the new PDF is parsed.
         """
         row.arxiv_version = paper.version
+        row.arxiv_updated_at = _parse_optional_date(paper.updated_date) or row.arxiv_updated_at
         row.title = paper.title
         row.authors = paper.authors
         row.abstract = paper.abstract
@@ -196,6 +214,7 @@ class MetadataFetcher:
         return PaperCreate(
             arxiv_id=paper.arxiv_id,
             arxiv_version=paper.version,
+            arxiv_updated_at=_parse_optional_date(paper.updated_date),
             title=paper.title,
             authors=paper.authors,
             abstract=paper.abstract,
@@ -216,6 +235,7 @@ class MetadataFetcher:
             abstract=row.abstract,
             categories=row.categories,
             published_date=row.published_date.isoformat(),
+            updated_date=row.arxiv_updated_at.isoformat() if row.arxiv_updated_at else None,
             pdf_url=row.pdf_url,
         )
 
@@ -408,6 +428,33 @@ def _commit_one(session: Session, action: Callable[[], Any], description: str) -
 
 def _parse_date(value: Union[str, datetime]) -> datetime:
     return date_parser.parse(value) if isinstance(value, str) else value
+
+
+def _parse_optional_date(value: Optional[str]) -> Optional[datetime]:
+    return _as_utc(date_parser.parse(value)) if value else None
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Naive datetimes (e.g. read back from SQLite) are UTC."""
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def is_newer_revision(paper: ArxivPaper, row: Paper) -> bool:
+    """Whether ``paper`` from the API is a later arXiv revision than the stored ``row``.
+
+    Prefers the version suffix when both sides have one, and otherwise compares
+    arXiv's <updated> date, since the API does not guarantee version suffixes in
+    entry IDs. A row stored before versions were tracked counts as revised only by
+    a version above 1, so re-seeing v1 does not trigger a pointless re-parse.
+    """
+    if paper.version is not None and row.arxiv_version is not None:
+        return paper.version > row.arxiv_version
+
+    api_updated = _parse_optional_date(paper.updated_date)
+    if api_updated is not None and row.arxiv_updated_at is not None:
+        return api_updated > _as_utc(row.arxiv_updated_at)
+
+    return paper.version is not None and paper.version > 1
 
 
 def make_metadata_fetcher(

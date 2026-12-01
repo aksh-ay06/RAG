@@ -15,6 +15,7 @@ class ArxivPaper(BaseModel):
     abstract: str = Field(..., description="Paper abstract")
     categories: List[str] = Field(..., description="Paper categories")
     published_date: str = Field(..., description="Date published on arXiv (ISO format)")
+    updated_date: Optional[str] = Field(None, description="Submission date of the latest version (ISO format)")
     pdf_url: str = Field(..., description="URL to PDF")
 
 
@@ -33,6 +34,7 @@ class PaperCreate(PaperBase):
     """Schema for creating a paper with optional parsed content."""
 
     arxiv_version: Optional[int] = Field(None, description="Latest revision number seen")
+    arxiv_updated_at: Optional[datetime] = Field(None, description="Submission date of that revision on arXiv")
 
     # Parsed PDF content (optional - added when PDF is processed)
     raw_text: Optional[str] = Field(None, description="Full raw text extracted from PDF")

@@ -21,6 +21,9 @@ class Paper(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     arxiv_id = Column(String, unique=True, nullable=False, index=True)
     arxiv_version = Column(Integer, nullable=True)
+    # arXiv's <updated> for that revision (when it was submitted). Detects revisions
+    # even if the API returns IDs without a version suffix.
+    arxiv_updated_at = Column(DateTime(timezone=True), nullable=True)
     title = Column(String, nullable=False)
     authors = Column(JSON, nullable=False)
     abstract = Column(Text, nullable=False)
