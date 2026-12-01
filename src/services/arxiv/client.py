@@ -13,6 +13,7 @@ import httpx
 from src.config import ArxivSettings
 from src.exceptions import ArxivAPIException, ArxivAPITimeoutError, ArxivParseError, PDFDownloadException, PDFDownloadTimeoutError
 from src.schemas.arxiv.paper import ArxivPaper
+from src.utils.arxiv_ids import split_version, strip_version
 
 logger = logging.getLogger(__name__)
 
@@ -324,7 +325,7 @@ class ArxivClient:
             ArxivPaper object or None if not found
         """
         # Clean the arXiv ID (remove version if needed for search)
-        clean_id = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
+        clean_id = strip_version(arxiv_id)
         params = {"id_list": clean_id, "max_results": 1}
 
         safe = ":+[]*"  # Don't encode :, +, [, ], *, characters needed for arXiv queries
@@ -395,9 +396,10 @@ class ArxivClient:
         """
         try:
             # Extract basic metadata
-            arxiv_id = self._get_arxiv_id(entry)
-            if not arxiv_id:
+            versioned_id = self._get_arxiv_id(entry)
+            if not versioned_id:
                 return None
+            arxiv_id, version = split_version(versioned_id)
 
             title = self._get_text(entry, "atom:title", clean_newlines=True)
             authors = self._get_authors(entry)
@@ -408,6 +410,7 @@ class ArxivClient:
 
             return ArxivPaper(
                 arxiv_id=arxiv_id,
+                version=version,
                 title=title,
                 authors=authors,
                 abstract=abstract,
@@ -522,7 +525,7 @@ class ArxivClient:
             logger.error(f"No PDF URL for paper {paper.arxiv_id}")
             return None
 
-        pdf_path = self._get_pdf_path(paper.arxiv_id)
+        pdf_path = self._get_pdf_path(paper.arxiv_id, paper.version)
 
         # Return cached PDF if exists
         if pdf_path.exists() and not force_download:
@@ -535,17 +538,14 @@ class ArxivClient:
         else:
             return None
 
-    def _get_pdf_path(self, arxiv_id: str) -> Path:
-        """
-        Get the local path for a PDF file.
+    def _get_pdf_path(self, arxiv_id: str, version: Optional[int] = None) -> Path:
+        """Local cache path for a paper's PDF.
 
-        Args:
-            arxiv_id: arXiv paper ID
-
-        Returns:
-            Path object for the PDF file
+        The revision is part of the file name, so a new revision is downloaded
+        instead of being served the previous revision's cached PDF.
         """
-        safe_filename = arxiv_id.replace("/", "_") + ".pdf"
+        name = f"{arxiv_id}v{version}" if version else arxiv_id
+        safe_filename = name.replace("/", "_") + ".pdf"
         return self.pdf_cache_dir / safe_filename
 
     async def _download_with_retry(self, url: str, path: Path, max_retries: Optional[int] = None) -> bool:

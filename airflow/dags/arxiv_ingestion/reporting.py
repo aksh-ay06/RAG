@@ -28,6 +28,7 @@ def generate_daily_report(**context):
             "papers_fetched": fetch_stats.get("papers_fetched", 0),
             "api_total": fetch_stats.get("api_total", 0),
             "papers_new": fetch_stats.get("papers_new", 0),
+            "papers_revised": fetch_stats.get("papers_revised", 0),
             "pdfs_parsed": fetch_stats.get("pdfs_parsed", 0),
             "pdfs_attempted": fetch_stats.get("pdfs_attempted", 0),
             "papers_stored": fetch_stats.get("papers_stored", 0),

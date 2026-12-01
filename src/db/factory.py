@@ -1,10 +1,11 @@
+import src.models.paper  # noqa: F401  registers models on Base.metadata
 from src.config import get_settings
 from src.db.interfaces.base import BaseDatabase
 from src.db.interfaces.postgresql import PostgreSQLDatabase, PostgreSQLSettings
-from src.models.paper import PAPER_SCHEMA_PATCHES  # also registers Paper with Base.metadata before create_all
 
 
 def make_database() -> BaseDatabase:
+    """Connect to PostgreSQL. The schema must already be migrated (``alembic upgrade head``)."""
     settings = get_settings()
 
     config = PostgreSQLSettings(
@@ -16,5 +17,4 @@ def make_database() -> BaseDatabase:
 
     database = PostgreSQLDatabase(config=config)
     database.startup()
-    database.apply_schema_patches(PAPER_SCHEMA_PATCHES)
     return database

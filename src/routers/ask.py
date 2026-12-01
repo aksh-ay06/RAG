@@ -12,6 +12,8 @@ from src.schemas.api.ask import AskRequest, AskResponse
 from src.services.langfuse.tracer import RAGTracer
 from src.services.ollama.prompts import get_prompt_builder
 
+from src.utils.arxiv_ids import pdf_url as arxiv_pdf_url
+
 logger = logging.getLogger(__name__)
 
 # Two separate routers - one for regular ask, one for streaming
@@ -70,8 +72,7 @@ async def _prepare_chunks_and_sources(
 
             if arxiv_id:
                 arxiv_ids.append(arxiv_id)
-                arxiv_id_clean = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
-                sources_set.add(f"https://arxiv.org/pdf/{arxiv_id_clean}.pdf")
+                sources_set.add(arxiv_pdf_url(arxiv_id))
 
         # End search span with essential metadata
         rag_tracer.end_search(search_span, chunks, arxiv_ids, search_results.get("total", 0))

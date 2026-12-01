@@ -1,4 +1,4 @@
-.PHONY: help start stop restart status logs health setup format lint test test-cov clean
+.PHONY: help start stop restart status logs health setup migrate format lint test test-cov clean
 
 # Default target
 help: ## Show this help message
@@ -32,6 +32,9 @@ health: ## Check all services health
 # Development
 setup: ## Install Python dependencies
 	uv sync
+
+migrate: ## Apply database migrations (POSTGRES_DATABASE_URL from .env)
+	uv run alembic upgrade head
 
 format: ## Format code
 	uv run ruff format

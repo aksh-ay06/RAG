@@ -7,19 +7,12 @@ arXiv API and the PDF pipeline replaced by fakes.
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
-from src.db.interfaces.postgresql import Base
-from src.models.paper import Paper
+from src.exceptions import PDFParsingException
 from src.repositories.paper import PaperRepository
-from src.schemas.arxiv.paper import ArxivPaper
-from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper, ParserType, PdfContent
-from src.services.metadata_fetcher import MetadataFetcher
+from tests.factories import api_paper, make_fetcher, sqlite_session, stored
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "airflow" / "dags"))
 from arxiv_ingestion.fetching import compute_fetch_window  # noqa: E402
@@ -94,51 +87,8 @@ TO = datetime(2026, 11, 30, tzinfo=UTC)
 
 @pytest.fixture
 def session():
-    engine = create_engine("sqlite://")
-    Base.metadata.create_all(engine)
-    with sessionmaker(bind=engine, expire_on_commit=False)() as session:
+    with sqlite_session() as session:
         yield session
-
-
-def api_paper(arxiv_id: str, day: int = 27) -> ArxivPaper:
-    return ArxivPaper(
-        arxiv_id=arxiv_id,
-        title=f"Paper {arxiv_id}",
-        authors=["Ada"],
-        abstract="Abstract",
-        categories=["cs.AI"],
-        published_date=f"2026-11-{day:02d}T10:00:00Z",
-        pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
-    )
-
-
-def parsed(paper: ArxivPaper) -> ParsedPaper:
-    return ParsedPaper(
-        arxiv_metadata=ArxivMetadata(**paper.model_dump()),
-        pdf_content=PdfContent(raw_text=f"Full text of {paper.arxiv_id}", parser_used=ParserType.DOCLING),
-    )
-
-
-def make_fetcher(window_papers: list[ArxivPaper], unparseable: set[str] = frozenset()) -> MetadataFetcher:
-    arxiv_client = MagicMock()
-    arxiv_client.fetch_papers_in_window = AsyncMock(return_value=(window_papers, len(window_papers)))
-    fetcher = MetadataFetcher(
-        arxiv_client=arxiv_client,
-        pdf_parser=MagicMock(),
-        pdf_cache_dir=Path("unused"),
-        settings=SimpleNamespace(arxiv=SimpleNamespace(max_pdfs_per_run=10)),
-    )
-
-    async def process(papers):
-        ok = {p.arxiv_id: parsed(p) for p in papers if p.arxiv_id not in unparseable}
-        return {"downloaded": len(papers), "parsed": len(ok), "parsed_papers": ok, "errors": []}
-
-    fetcher._process_pdfs_batch = AsyncMock(side_effect=process)
-    return fetcher
-
-
-def stored(session) -> dict[str, Paper]:
-    return {p.arxiv_id: p for p in session.query(Paper).all()}
 
 
 async def test_stores_metadata_and_parses_new_papers(session):
@@ -182,11 +132,11 @@ async def test_late_announced_paper_is_picked_up_by_overlapping_window(session):
 
 
 async def test_failed_parse_stays_in_backlog_and_is_retried(session):
-    await make_fetcher([api_paper("flaky")], unparseable={"flaky"}).ingest_window(FROM, TO, session)
+    await make_fetcher([api_paper("flaky")], failures={"flaky": PDFParsingException("x")}).ingest_window(FROM, TO, session)
     paper = stored(session)["flaky"]
     assert paper.pdf_processed is False
 
-    fetcher = make_fetcher([], unparseable=set())  # paper no longer in the window
+    fetcher = make_fetcher([])  # paper no longer in the window
     stats = await fetcher.ingest_window(FROM, TO, session)
 
     assert stats["pdfs_parsed"] == 1

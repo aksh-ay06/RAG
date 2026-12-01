@@ -50,6 +50,9 @@ class ArxivSettings(BaseConfigSettings):
     # PDFs downloaded and parsed per run. Metadata for every paper in the window is
     # stored regardless; unparsed papers form a backlog drained newest-first.
     max_pdfs_per_run: int = 50
+    # Failed PDF attempts before a paper leaves the backlog (permanent failures,
+    # such as PDFs over the page limit, leave it immediately).
+    max_pdf_attempts: int = 3
 
     namespaces: dict = {
         "atom": "http://www.w3.org/2005/Atom",

@@ -1,3 +1,5 @@
+"""Paper model. The schema is managed by Alembic migrations in ``migrations/``."""
+
 import uuid
 from datetime import datetime, timezone
 
@@ -6,17 +8,24 @@ from sqlalchemy.dialects.postgresql import UUID
 from src.db.interfaces.postgresql import Base
 
 
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class Paper(Base):
     __tablename__ = "papers"
 
-    # Core arXiv metadata
+    # Core arXiv metadata. arxiv_id has no version suffix ("2401.00001"); the latest
+    # revision seen is arxiv_version, so revisions update one paper instead of
+    # creating duplicates.
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     arxiv_id = Column(String, unique=True, nullable=False, index=True)
+    arxiv_version = Column(Integer, nullable=True)
     title = Column(String, nullable=False)
     authors = Column(JSON, nullable=False)
     abstract = Column(Text, nullable=False)
     categories = Column(JSON, nullable=False)
-    published_date = Column(DateTime, nullable=False)
+    published_date = Column(DateTime(timezone=True), nullable=False)
     pdf_url = Column(String, nullable=False)
 
     # Parsed PDF content (added for comprehensive storage)
@@ -28,11 +37,17 @@ class Paper(Base):
     parser_used = Column(String, nullable=True)
     parser_metadata = Column(JSON, nullable=True)
     pdf_processed = Column(Boolean, default=False, nullable=False)
-    pdf_processing_date = Column(DateTime, nullable=True)
+    pdf_processing_date = Column(DateTime(timezone=True), nullable=True)
+    # Failed attempts since the last success. Papers stop being retried once this
+    # reaches the configured limit, or immediately for permanent failures (e.g. a
+    # PDF over the page limit), so they do not consume PDF capacity every run.
+    pdf_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    pdf_last_error = Column(Text, nullable=True)
+    pdf_failed_permanently = Column(Boolean, nullable=False, default=False, server_default="false")
 
-    # Timestamps
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    # Timestamps (informational; never used to order versions, see ``version``)
+    created_at = Column(DateTime(timezone=True), default=utc_now)
+    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
 
     # Row version, incremented by SQLAlchemy on every ORM UPDATE that changes the row
     # (see __mapper_args__). Used instead of updated_at to detect changes: wall
@@ -48,12 +63,3 @@ class Paper(Base):
     # at a different version than it loaded raises StaleDataError instead of
     # silently overwriting a concurrent change.
     __mapper_args__ = {"version_id_col": version}
-
-
-# Idempotent DDL for columns added after the table was first created.
-# Base.metadata.create_all only creates missing tables, never missing columns.
-# Replace with Alembic migrations once schema changes become more frequent.
-PAPER_SCHEMA_PATCHES = [
-    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 1",
-    "ALTER TABLE papers ADD COLUMN IF NOT EXISTS indexed_version INTEGER",
-]

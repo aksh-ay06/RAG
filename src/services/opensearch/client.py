@@ -415,7 +415,15 @@ class OpenSearchClient:
         :returns: Number of chunks deleted
         :raises: on OpenSearch errors, so callers do not treat the paper as clean
         """
-        query: Dict[str, Any] = {"bool": {"filter": [{"term": {"arxiv_id": arxiv_id}}]}}
+        # Chunks indexed before IDs were normalized carry a versioned arxiv_id
+        # ("2401.00001v1"); match those too so they are replaced, not duplicated.
+        same_paper = {
+            "bool": {
+                "should": [{"term": {"arxiv_id": arxiv_id}}, {"prefix": {"arxiv_id": f"{arxiv_id}v"}}],
+                "minimum_should_match": 1,
+            }
+        }
+        query: Dict[str, Any] = {"bool": {"filter": [same_paper]}}
         if keep_ids:
             query["bool"]["must_not"] = [{"ids": {"values": keep_ids}}]
 

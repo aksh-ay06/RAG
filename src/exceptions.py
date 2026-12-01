@@ -20,7 +20,18 @@ class PDFParsingException(ParsingException):
 
 
 class PDFValidationError(PDFParsingException):
-    """Exception raised when PDF file validation fails."""
+    """The PDF itself is unusable (empty, not a PDF, over limits).
+
+    Retrying cannot fix it, so ingestion treats it as a permanent failure.
+    """
+
+
+class PDFTooLargeError(PDFValidationError):
+    """The PDF file exceeds the configured size limit."""
+
+
+class PDFTooManyPagesError(PDFValidationError):
+    """The PDF exceeds the configured page limit."""
 
 
 class PDFDownloadException(Exception):

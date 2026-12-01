@@ -8,6 +8,8 @@ from src.exceptions import OllamaConnectionError, OllamaException, OllamaTimeout
 from src.schemas.ollama import RAGResponse
 from src.services.ollama.prompts import RAGPromptBuilder, ResponseParser
 
+from src.utils.arxiv_ids import pdf_url as arxiv_pdf_url
+
 logger = logging.getLogger(__name__)
 
 
@@ -214,8 +216,7 @@ class OllamaClient:
                     for chunk in chunks:
                         arxiv_id = chunk.get("arxiv_id")
                         if arxiv_id:
-                            arxiv_id_clean = arxiv_id.split("v")[0] if "v" in arxiv_id else arxiv_id
-                            pdf_url = f"https://arxiv.org/pdf/{arxiv_id_clean}.pdf"
+                            pdf_url = arxiv_pdf_url(arxiv_id)
                             if pdf_url not in seen_urls:
                                 sources.append(pdf_url)
                                 seen_urls.add(pdf_url)

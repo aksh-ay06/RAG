@@ -9,14 +9,20 @@ from src.schemas.arxiv.paper import PaperCreate
 
 
 class PaperRepository:
+    """Data access for papers.
+
+    The repository never commits: the caller owns the transaction and decides its
+    scope (e.g. one paper per transaction during ingestion, so one bad paper cannot
+    take the rest of the batch down with it).
+    """
+
     def __init__(self, session: Session):
         self.session = session
 
     def create(self, paper: PaperCreate) -> Paper:
         db_paper = Paper(**paper.model_dump())
         self.session.add(db_paper)
-        self.session.commit()
-        self.session.refresh(db_paper)
+        self.session.flush()
         return db_paper
 
     def get_by_arxiv_id(self, arxiv_id: str) -> Optional[Paper]:
@@ -52,7 +58,7 @@ class PaperRepository:
         """Get papers that have been successfully processed with PDF content."""
         stmt = (
             select(Paper)
-            .where(Paper.pdf_processed == True)
+            .where(Paper.pdf_processed.is_(True))
             .order_by(Paper.pdf_processing_date.desc())
             .limit(limit)
             .offset(offset)
@@ -61,12 +67,49 @@ class PaperRepository:
 
     def get_unprocessed_papers(self, limit: int = 100, offset: int = 0) -> List[Paper]:
         """Get papers that haven't been processed for PDF content yet."""
-        stmt = select(Paper).where(Paper.pdf_processed == False).order_by(Paper.published_date.desc()).limit(limit).offset(offset)
+        stmt = select(Paper).where(Paper.pdf_processed.is_(False)).order_by(Paper.published_date.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt))
+
+    def get_pdf_backlog(self, limit: int, max_attempts: int) -> List[Paper]:
+        """Papers whose PDF still needs processing, newest first.
+
+        Excludes permanent failures and papers that have failed ``max_attempts``
+        times, so unfixable PDFs stop consuming the per-run PDF budget.
+        """
+        stmt = (
+            select(Paper)
+            .where(
+                Paper.pdf_processed.is_(False),
+                Paper.pdf_failed_permanently.is_(False),
+                Paper.pdf_attempts < max_attempts,
+            )
+            .order_by(Paper.published_date.desc())
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
+
+    def record_pdf_failure(self, paper_id: UUID, error: str, permanent: bool) -> None:
+        """Count a failed PDF attempt.
+
+        A bulk UPDATE, so ``version`` is not incremented: a failed attempt does not
+        change the paper's content and must not trigger re-indexing.
+        """
+        stmt = (
+            update(Paper)
+            .where(Paper.id == paper_id)
+            .values(
+                pdf_attempts=Paper.pdf_attempts + 1,
+                pdf_last_error=error[:2000],
+                pdf_failed_permanently=Paper.pdf_failed_permanently | permanent,
+                updated_at=Paper.updated_at,
+            )
+            .execution_options(synchronize_session=False)
+        )
+        self.session.execute(stmt)
 
     def get_papers_with_raw_text(self, limit: int = 100, offset: int = 0) -> List[Paper]:
         """Get papers that have raw text content stored."""
-        stmt = select(Paper).where(Paper.raw_text != None).order_by(Paper.pdf_processing_date.desc()).limit(limit).offset(offset)
+        stmt = select(Paper).where(Paper.raw_text.is_not(None)).order_by(Paper.pdf_processing_date.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt))
 
     def get_processing_stats(self) -> dict:
@@ -74,11 +117,11 @@ class PaperRepository:
         total_papers = self.get_count()
 
         # Count processed papers
-        processed_stmt = select(func.count(Paper.id)).where(Paper.pdf_processed == True)
+        processed_stmt = select(func.count(Paper.id)).where(Paper.pdf_processed.is_(True))
         processed_papers = self.session.scalar(processed_stmt) or 0
 
         # Count papers with text
-        text_stmt = select(func.count(Paper.id)).where(Paper.raw_text != None)
+        text_stmt = select(func.count(Paper.id)).where(Paper.raw_text.is_not(None))
         papers_with_text = self.session.scalar(text_stmt) or 0
 
         return {
@@ -129,18 +172,19 @@ class PaperRepository:
 
     def update(self, paper: Paper) -> Paper:
         self.session.add(paper)
-        self.session.commit()
-        self.session.refresh(paper)
+        self.session.flush()
         return paper
 
     def upsert(self, paper_create: PaperCreate) -> Paper:
-        # Check if paper already exists
+        """Insert the paper, or update the existing row with the same arxiv_id.
+
+        Concurrent writers are guarded by the unique constraint on arxiv_id (a racing
+        insert fails with IntegrityError) and by the row version (a racing update
+        fails with StaleDataError); callers roll back that paper and retry later.
+        """
         existing_paper = self.get_by_arxiv_id(paper_create.arxiv_id)
         if existing_paper:
-            # Update existing paper with new content
             for key, value in paper_create.model_dump(exclude_unset=True).items():
                 setattr(existing_paper, key, value)
             return self.update(existing_paper)
-        else:
-            # Create new paper
-            return self.create(paper_create)
+        return self.create(paper_create)

@@ -6,8 +6,8 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       opensearch:
         condition: service_healthy
       redis:
@@ -28,6 +28,23 @@ services:
       - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@postgres:5432/rag_db
       - LANGFUSE__HOST=http://langfuse:3000
       - REDIS__HOST=redis
+    networks:
+      - rag-network
+
+  # One-shot schema migration. The API and Airflow start only after it succeeds,
+  # so exactly one process ever runs DDL (see migrations/env.py).
+  migrate:
+    build: .
+    container_name: rag-migrate
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:rag_password@postgres:5432/rag_db
+    restart: "no"
     networks:
       - rag-network
 
@@ -102,8 +119,8 @@ services:
     container_name: rag-airflow
     # user: "50000:0"  # Uncomment for WSL/Ubuntu, comment out for Mac
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     env_file:
       - .env
     environment:
