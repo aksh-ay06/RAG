@@ -4,9 +4,10 @@ Trigger from the Airflow UI ("Trigger DAG w/ config") or CLI:
     airflow dags trigger arxiv_reindex_all
     airflow dags trigger arxiv_reindex_all --conf '{"recreate_index": true}'
 
-recreate_index drops and recreates the index (needed only for mapping changes);
-search is unavailable until the rebuild completes. Without it, documents are
-replaced in place and search keeps working.
+Search keeps working in both modes. By default documents are replaced in place.
+recreate_index (needed for mapping or index-setting changes) builds a new index
+alongside the live one and swaps the alias atomically when it is complete; if
+more than 1% of papers fail, the swap is aborted and the old index stays live.
 """
 
 from datetime import datetime
@@ -23,7 +24,12 @@ with DAG(
     start_date=datetime(2025, 8, 8),
     catchup=False,
     max_active_runs=1,
-    params={"recreate_index": Param(False, type="boolean", description="Drop and recreate the index first")},
+    params={
+        "recreate_index": Param(
+            False, type="boolean", description="Build a new index side by side and swap it in (for mapping changes)"
+        )
+    },
     tags=["arxiv", "maintenance", "hybrid-search"],
 ) as dag:
-    PythonOperator(task_id="rebuild_search_index", python_callable=rebuild_search_index)
+    # Same single-slot pool as the daily indexing task: one index writer at a time.
+    PythonOperator(task_id="rebuild_search_index", python_callable=rebuild_search_index, pool="search_index_writer")

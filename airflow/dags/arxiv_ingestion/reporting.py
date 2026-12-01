@@ -2,9 +2,36 @@ import json
 import logging
 from datetime import datetime
 
+from src.config import get_settings
+from src.repositories.paper import PaperRepository
+
 from .common import get_cached_services
 
 logger = logging.getLogger(__name__)
+
+
+# A PDF backlog that needs more runs than this to drain is growing faster than
+# it is processed: raise ARXIV__MAX_PDFS_PER_RUN (or parsing capacity).
+BACKLOG_WARNING_RUNS = 5
+
+
+def backlog_report(repo: PaperRepository, arxiv_settings) -> dict:
+    """Work still queued, for tuning max_pdfs_per_run and max_window_papers."""
+    pdfs_pending = repo.count_pdf_backlog(arxiv_settings.max_pdf_attempts)
+    per_run = max(arxiv_settings.max_pdfs_per_run, 1)
+    runs_to_drain = -(-pdfs_pending // per_run)  # ceiling division
+    report = {
+        "pdfs_pending": pdfs_pending,
+        "pdfs_given_up": repo.count_pdf_given_up(arxiv_settings.max_pdf_attempts),
+        "pdf_runs_to_drain": runs_to_drain,
+        "papers_pending_index": repo.count_pending_index(),
+    }
+    if runs_to_drain > BACKLOG_WARNING_RUNS:
+        logger.warning(
+            f"PDF backlog of {pdfs_pending} needs {runs_to_drain} runs at {per_run} per run; "
+            f"consider raising ARXIV__MAX_PDFS_PER_RUN"
+        )
+    return report
 
 
 def generate_daily_report(**context):
@@ -53,19 +80,16 @@ def generate_daily_report(**context):
 
             total_papers = session.query(func.count(Paper.id)).scalar()
             report["database_statistics"] = {"total_papers": total_papers}
+            report["backlog"] = backlog_report(PaperRepository(session), get_settings().arxiv)
 
         if opensearch_client.health_check():
             try:
-                stats_response = opensearch_client.client.indices.stats(index=opensearch_client.index_name)
-
-                count_response = opensearch_client.client.count(index=opensearch_client.index_name)
-
-                index_stats = stats_response["indices"][opensearch_client.index_name]["total"]
-
+                stats = opensearch_client.get_index_stats()
                 report["opensearch_statistics"] = {
                     "index_name": opensearch_client.index_name,
-                    "document_count": count_response["count"],
-                    "index_size_mb": round(index_stats["store"]["size_in_bytes"] / (1024 * 1024), 2),
+                    "physical_indices": stats.get("physical_indices", []),
+                    "document_count": stats["document_count"],
+                    "index_size_mb": round(stats.get("size_in_bytes", 0) / (1024 * 1024), 2),
                 }
             except Exception as stats_error:
                 logger.error(f"Failed to get OpenSearch statistics: {stats_error}")

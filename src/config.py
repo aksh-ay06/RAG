@@ -163,6 +163,14 @@ class RedisSettings(BaseConfigSettings):
     socket_connect_timeout: float = 1.0
     circuit_breaker_cooldown_seconds: float = 30.0
 
+    # Optional second instance for state that must not be evicted: session history
+    # and the corpus generation counter. The answer cache can then run with
+    # allkeys-lru (evict freely) while state uses noeviction. Empty = use the
+    # cache instance for both.
+    state_host: str = ""
+    state_port: int = 6379
+    state_db: int = 0
+
     # Cache settings
     ttl_hours: int = 6  # Cache TTL in hours
     session_ttl_hours: int = 24  # Session history expires after 24 hours of inactivity

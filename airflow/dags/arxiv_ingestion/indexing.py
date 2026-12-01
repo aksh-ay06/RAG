@@ -142,7 +142,7 @@ def verify_hybrid_index(**context):
     try:
         opensearch_client = make_opensearch_client_fresh()
 
-        stats = opensearch_client.client.indices.stats(index=opensearch_client.index_name)
+        stats = opensearch_client.get_index_stats()
 
         count = opensearch_client.client.count(index=opensearch_client.index_name)
 
@@ -157,7 +157,7 @@ def verify_hybrid_index(**context):
             "total_chunks": count["count"],
             "unique_papers": unique_papers,
             "avg_chunks_per_paper": (count["count"] / unique_papers if unique_papers > 0 else 0),
-            "index_size_mb": stats["indices"][opensearch_client.index_name]["total"]["store"]["size_in_bytes"] / (1024 * 1024),
+            "index_size_mb": stats.get("size_in_bytes", 0) / (1024 * 1024),
         }
 
         logger.info(

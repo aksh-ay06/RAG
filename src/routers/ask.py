@@ -4,6 +4,7 @@ import json
 import logging
 import time
 import uuid
+from contextlib import ExitStack
 from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -110,6 +111,39 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+async def _stream_events(service, request, session_id, has_session, history, cached, retrieval, trace, started) -> AsyncIterator[str]:
+    if cached:
+        yield _sse({"sources": cached.sources, "chunks_used": cached.chunks_used, "search_mode": cached.search_mode, "session_id": session_id})
+        for i in range(0, len(cached.answer), CACHED_REPLAY_CHUNK_CHARS):
+            yield _sse({"chunk": cached.answer[i : i + CACHED_REPLAY_CHUNK_CHARS]})
+        yield _sse({"answer": cached.answer, "cached": True, "session_id": session_id, "done": True})
+        return
+
+    if not retrieval.chunks:
+        yield _sse({"answer": "No relevant information found.", "sources": [], "session_id": session_id, "done": True})
+        return
+
+    yield _sse({"sources": retrieval.sources, "chunks_used": len(retrieval.chunks), "search_mode": retrieval.search_mode, "session_id": session_id})
+
+    try:
+        prompt = service.build_prompt(request, retrieval.chunks, history, trace)
+        answer = ""
+        async for token in service.generate_stream(request, prompt, trace):
+            answer += token
+            yield _sse({"chunk": token})
+
+        service.tracer.end_request(trace, answer, time.monotonic() - started)
+        # Persist before the final event: once "done" is sent the client may
+        # disconnect, which would cancel anything still pending.
+        await service.persist(request, _response(request, answer, retrieval, session_id), session_id, has_session)
+        yield _sse({"answer": answer, "session_id": session_id, "done": True})
+
+    except Exception as e:
+        message = _unavailable_message(e) or "An error occurred processing your request"
+        logger.exception("Streaming generation failed")
+        yield _sse({"error": message, "session_id": session_id, "done": True})
+
+
 @stream_router.post("/stream")
 async def ask_question_stream(
     request: AskRequest,
@@ -127,45 +161,22 @@ async def ask_question_stream(
     """
     service = _make_service(opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client)
     session_id, has_session = _start_session(request)
+    started = time.monotonic()
 
+    # One trace covers retrieval (before the response starts) and generation (while
+    # streaming), so it is held open across both and closed when the stream ends.
+    trace_scope = ExitStack()
+    trace = trace_scope.enter_context(service.tracer.trace_request(request.query, session_id))
     try:
         history, cached = await service.load_context(request, session_id, has_session)
-        retrieval = None if cached else await service.retrieve(request)
+        retrieval = None if cached else await service.retrieve(request, trace)
     except Exception as e:
+        trace_scope.__exit__(type(e), e, e.__traceback__)
         raise _http_error(e) from e
 
     async def events() -> AsyncIterator[str]:
-        if cached:
-            yield _sse({"sources": cached.sources, "chunks_used": cached.chunks_used, "search_mode": cached.search_mode, "session_id": session_id})
-            for i in range(0, len(cached.answer), CACHED_REPLAY_CHUNK_CHARS):
-                yield _sse({"chunk": cached.answer[i : i + CACHED_REPLAY_CHUNK_CHARS]})
-            yield _sse({"answer": cached.answer, "cached": True, "session_id": session_id, "done": True})
-            return
-
-        if not retrieval.chunks:
-            yield _sse({"answer": "No relevant information found.", "sources": [], "session_id": session_id, "done": True})
-            return
-
-        yield _sse({"sources": retrieval.sources, "chunks_used": len(retrieval.chunks), "search_mode": retrieval.search_mode, "session_id": session_id})
-
-        started = time.monotonic()
-        with service.tracer.trace_request(request.query, session_id) as trace:
-            try:
-                prompt = service.build_prompt(request, retrieval.chunks, history, trace)
-                answer = ""
-                async for token in service.generate_stream(request, prompt, trace):
-                    answer += token
-                    yield _sse({"chunk": token})
-
-                service.tracer.end_request(trace, answer, time.monotonic() - started)
-                # Persist before the final event: once "done" is sent the client may
-                # disconnect, which would cancel anything still pending.
-                await service.persist(request, _response(request, answer, retrieval, session_id), session_id, has_session)
-                yield _sse({"answer": answer, "session_id": session_id, "done": True})
-
-            except Exception as e:
-                message = _unavailable_message(e) or "An error occurred processing your request"
-                logger.exception("Streaming generation failed")
-                yield _sse({"error": message, "session_id": session_id, "done": True})
+        with trace_scope:
+            async for event in _stream_events(service, request, session_id, has_session, history, cached, retrieval, trace, started):
+                yield event
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})

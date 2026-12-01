@@ -86,3 +86,56 @@ def test_offset_beyond_depth_returns_empty_without_querying():
 
     assert results == {"total": 0, "hits": []}
     client.client.search.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# min_score
+# ---------------------------------------------------------------------------
+
+
+def client_with_scores(scores) -> OpenSearchClient:
+    client = make_client()
+    client.client.search.return_value = {
+        "hits": {
+            "total": {"value": len(scores)},
+            "hits": [{"_id": f"c{i}", "_score": s, "_source": {"arxiv_id": f"p{i}"}} for i, s in enumerate(scores)],
+        }
+    }
+    return client
+
+
+def test_hybrid_min_score_total_counts_only_passing_results():
+    """Regression: total was the unfiltered count, an upper bound, when min_score was set."""
+    client = client_with_scores([0.9, 0.8, 0.7, 0.2, 0.1])
+
+    results = client.search_unified(query="q", query_embedding=EMBEDDING, size=2, from_=0, use_hybrid=True, min_score=0.5)
+
+    assert results["total"] == 3
+    assert [h["chunk_id"] for h in results["hits"]] == ["c0", "c1"]
+
+
+def test_hybrid_min_score_pages_over_passing_results():
+    client = client_with_scores([0.9, 0.8, 0.7, 0.2, 0.1])
+
+    page_two = client.search_unified(query="q", query_embedding=EMBEDDING, size=2, from_=2, use_hybrid=True, min_score=0.5)
+
+    assert [h["chunk_id"] for h in page_two["hits"]] == ["c2"]  # page boundaries are over passing hits only
+    body = sent_body(client)
+    assert (body["from"], body["size"]) == (0, DEPTH)  # all reachable results fetched once
+
+
+def test_bm25_applies_min_score_server_side():
+    """Regression: BM25 search silently ignored min_score."""
+    client = make_client()
+
+    client.search_unified(query="q", use_hybrid=False, min_score=1.5)
+
+    assert sent_body(client)["min_score"] == 1.5
+
+
+def test_bm25_without_min_score_sends_none():
+    client = make_client()
+
+    client.search_unified(query="q", use_hybrid=False)
+
+    assert "min_score" not in sent_body(client)

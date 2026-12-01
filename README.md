@@ -96,12 +96,12 @@ Retrieval and embedding takes under 500ms combined. The LLM is the bottleneck by
 | Embeddings | Jina AI (`jina-embeddings-v3`) | Search-specific task modes outperform general sentence transformers on retrieval |
 | Search | OpenSearch (BM25 + k-NN + RRF) | One index for both keyword and vector search, no separate vector DB |
 | PDF parsing | Docling (GPU-accelerated) | Extracts section structure instead of raw text, runs layout and OCR models on CUDA when available |
-| Caching + sessions | Redis | TTL-native, handles both exact-match cache and session history in one service |
+| Caching + sessions | Redis (two instances) | TTL-native; the answer cache evicts freely, while sessions live in a separate instance that never evicts |
 | Orchestration | Apache Airflow | Retry logic, task isolation, run history |
 | Observability | Langfuse (self-hosted) | End-to-end traces: embed, search, prompt construction, generation |
 | Database | PostgreSQL | Paper metadata and Airflow state |
 | UI | Gradio | Fast to build, streaming SSE support |
-| Packaging | Docker Compose + uv | Single `make start` brings up all 10 services |
+| Packaging | Docker Compose + uv | Single `make start` brings up all 12 services |
 
 ---
 
@@ -115,7 +115,7 @@ To run it locally:
 git clone https://github.com/aksh-ay06/RAG.git
 cd RAG
 cp .env .env.local        # add your Jina API key (free tier)
-make start                # pulls and starts all 10 services
+make start                # pulls and starts all 12 services
 docker exec rag-ollama ollama pull llama3.2:1b
 uv run python gradio_launcher.py
 ```
@@ -134,7 +134,7 @@ The only external dependency is a free [Jina AI](https://jina.ai/) API key for e
 A few operational notes:
 
 - Database migrations (Alembic) run automatically as the `migrate` service before the API and Airflow start. When running the API outside Docker, run `make migrate` first.
-- To rebuild the search index from PostgreSQL, for example after changing chunking or the embedding model, trigger the `arxiv_reindex_all` DAG in Airflow. Search stays up while it runs.
+- To rebuild the search index from PostgreSQL, for example after changing chunking or the embedding model, trigger the `arxiv_reindex_all` DAG in Airflow. Search stays up while it runs. Use `recreate_index` for mapping changes: it builds a new index alongside the old one and swaps them atomically.
 - The default passwords are for local use. Set `POSTGRES_PASSWORD` and `AIRFLOW_ADMIN_PASSWORD` in `.env` for anything shared; `ENVIRONMENT=production` refuses to start with the development defaults.
 
 ---

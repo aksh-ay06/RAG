@@ -5,6 +5,10 @@ set -e
 echo "Initializing Airflow database..."
 airflow db init
 
+# One slot: the daily indexing task and the full rebuild never write the search
+# index at the same time (idempotent, safe to re-run on every start).
+airflow pools set search_index_writer 1 "Serializes writes to the OpenSearch index"
+
 # Create the admin user. Set AIRFLOW_ADMIN_PASSWORD in .env; the "admin"
 # fallback is for local development only.
 if [ -z "${AIRFLOW_ADMIN_PASSWORD}" ]; then

@@ -2,6 +2,7 @@ from typing import Optional
 
 from src.config import Settings, get_settings
 from src.services.embeddings.factory import make_embeddings_client
+from src.services.opensearch.client import OpenSearchClient
 from src.services.opensearch.factory import make_opensearch_client_fresh
 
 from .hybrid_indexer import HybridIndexingService
@@ -9,7 +10,9 @@ from .text_chunker import TextChunker
 
 
 def make_hybrid_indexing_service(
-    settings: Optional[Settings] = None, opensearch_host: Optional[str] = None
+    settings: Optional[Settings] = None,
+    opensearch_host: Optional[str] = None,
+    opensearch_client: Optional[OpenSearchClient] = None,
 ) -> HybridIndexingService:
     """Factory function to create hybrid indexing service.
 
@@ -29,7 +32,7 @@ def make_hybrid_indexing_service(
         min_chunk_size=settings.chunking.min_chunk_size,
     )
     embeddings_client = make_embeddings_client(settings)
-    opensearch_client = make_opensearch_client_fresh(settings, host=opensearch_host)
+    opensearch_client = opensearch_client or make_opensearch_client_fresh(settings, host=opensearch_host)
 
     # Create indexing service
     return HybridIndexingService(chunker=chunker, embeddings_client=embeddings_client, opensearch_client=opensearch_client)
