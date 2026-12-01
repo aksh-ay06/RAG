@@ -77,9 +77,12 @@ def make_fetcher(
         ),
     )
 
-    async def process(papers):
+    async def process(papers, on_outcome=None):
         ok = {p.arxiv_id: parsed(p) for p in papers if p.arxiv_id not in failures}
         failed = {p.arxiv_id: failures[p.arxiv_id] for p in papers if p.arxiv_id in failures}
+        if on_outcome:
+            for arxiv_id, outcome in {**ok, **failed}.items():
+                on_outcome(arxiv_id, outcome)
         return {"downloaded": len(papers), "parsed": len(ok), "parsed_papers": ok, "failures": failed, "errors": []}
 
     fetcher._process_pdfs_batch = AsyncMock(side_effect=process)

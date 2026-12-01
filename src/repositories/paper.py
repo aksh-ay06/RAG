@@ -14,6 +14,11 @@ class PaperRepository:
     The repository never commits: the caller owns the transaction and decides its
     scope (e.g. one paper per transaction during ingestion, so one bad paper cannot
     take the rest of the batch down with it).
+
+    Bulk UPDATEs use synchronize_session="fetch" so Paper objects already loaded in
+    the session see the new values. Without it they keep stale attributes, and a
+    later ORM change back to an old value (e.g. pdf_attempts -> 0 after a recorded
+    failure) looks like no change and is silently not written.
     """
 
     def __init__(self, session: Session):
@@ -106,7 +111,7 @@ class PaperRepository:
                 pdf_failed_permanently=Paper.pdf_failed_permanently | permanent,
                 updated_at=Paper.updated_at,
             )
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session="fetch")
         )
         self.session.execute(stmt)
 
@@ -162,7 +167,7 @@ class PaperRepository:
             update(Paper)
             .where(Paper.indexed_version.is_not(None))
             .values(indexed_version=None, updated_at=Paper.updated_at)
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session="fetch")
         )
         return self.session.execute(stmt).rowcount
 
@@ -188,14 +193,14 @@ class PaperRepository:
         Bulk UPDATEs: row versions are not incremented. Does not commit.
         """
         self.session.execute(
-            update(Paper).values(indexed_version=None, updated_at=Paper.updated_at).execution_options(synchronize_session=False)
+            update(Paper).values(indexed_version=None, updated_at=Paper.updated_at).execution_options(synchronize_session="fetch")
         )
         for paper_id, version in indexed_versions.items():
             self.session.execute(
                 update(Paper)
                 .where(Paper.id == paper_id)
                 .values(indexed_version=version, updated_at=Paper.updated_at)
-                .execution_options(synchronize_session=False)
+                .execution_options(synchronize_session="fetch")
             )
 
     def count_pending_index(self) -> int:
@@ -222,7 +227,7 @@ class PaperRepository:
             # Keep updated_at as is: the column's onupdate hook would otherwise
             # record bookkeeping as if the paper's content had changed.
             .values(indexed_version=indexed_version, updated_at=Paper.updated_at)
-            .execution_options(synchronize_session=False)
+            .execution_options(synchronize_session="fetch")
         )
         return self.session.execute(stmt).rowcount == 1
 

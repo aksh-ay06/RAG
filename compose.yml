@@ -151,6 +151,13 @@ services:
     environment:
       # Airflow-specific environment setup
       - AIRFLOW_HOME=/opt/airflow
+      # Metadata in Postgres (its own "airflow" database, created by entrypoint.sh)
+      # instead of SQLite: SQLite allows only the SequentialExecutor, which runs
+      # each task inside the scheduler and stops its heartbeat for the whole task,
+      # and its file was lost whenever the container was recreated.
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/airflow
+      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
       - PYTHONPATH=/opt/airflow  # parent of src/, so `import src` resolves
       # Container hostnames for Airflow
       - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/rag_db
@@ -164,11 +171,13 @@ services:
       - airflow_logs:/opt/airflow/logs
       - ./airflow/plugins:/opt/airflow/plugins
       - ./src:/opt/airflow/src
+      - airflow_pdf_cache:/opt/airflow/data  # downloaded PDFs survive restarts
     ports:
       - "8080:8080"
     # Command handled by entrypoint.sh
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      # Healthy only if the scheduler itself is heartbeating, not just the webserver.
+      test: ["CMD", "python", "-c", "import json, urllib.request; d = json.load(urllib.request.urlopen('http://localhost:8080/health', timeout=5)); raise SystemExit(d['scheduler']['status'] != 'healthy')"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -286,6 +295,7 @@ volumes:
   opensearch_data:
   ollama_data:
   airflow_logs:
+  airflow_pdf_cache:
   langfuse_postgres_data:
   clickhouse_data:
   redis_data:
