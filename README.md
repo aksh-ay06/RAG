@@ -1,160 +1,125 @@
-# arXiv RAG: Research Paper Q&A with Multi-Turn Dialogue
+# arXiv RAG: Research Paper Q&A
 
-A RAG system that ingests arXiv CS papers daily and lets you have a conversation with them. All LLM inference runs locally, no OpenAI key required.
+A retrieval-augmented generation system over arXiv cs.AI papers. A daily pipeline ingests new papers and their PDFs; a FastAPI service answers questions about them with hybrid search and a local LLM, including multi-turn follow-ups. No OpenAI key and no per-token billing.
 
----
-
-## What Problem Does This Solve
-
-ML research publishes hundreds of papers a week in cs.AI and cs.LG alone. Skimming abstracts only gets you so far. What you actually want is to ask questions like *"how do the attention mechanisms in these papers differ?"* and get grounded answers while being able to follow up naturally without re-stating context.
-
-Existing tools either send your data to a cloud API, require manual copy-pasting, or lose track of the conversation after one turn. This system:
-
-- Automatically pulls new arXiv papers every weekday morning
-- Parses full PDFs respecting document structure, not arbitrary character windows
-- Runs hybrid keyword and vector search for better retrieval than either alone
-- Answers questions using a local LLM with no API key and no per-token billing
-- Remembers what you already asked within a session
-- Caches repeated queries so the same question never hits the LLM twice
+**Python 3.12 · FastAPI · OpenSearch · PostgreSQL · Airflow · Ollama · Redis · Docling · Langfuse · Docker Compose · 222 tests**
 
 ---
 
-## How I Approached It
+## Problem
 
-The core challenge is the gap between what users ask and what's in a paper. A keyword search for "hallucination reduction" misses papers that phrase it differently. A pure vector search misses exact terminology matches. The solution is hybrid search: BM25 and k-NN combined via Reciprocal Rank Fusion, which handles both cases without manual weight tuning.
+Hundreds of cs.AI papers appear every week. Abstracts don't answer questions like *"how do the attention mechanisms in these papers differ?"*, and cloud chat tools need manual copy-pasting and forget context. This system keeps a searchable, always-current corpus and answers grounded questions with citations, locally.
 
-PDF parsing was the next bottleneck. Splitting on character counts cuts across paragraphs and section boundaries, which hurts retrieval quality. I used Docling to extract section structure first, then chunk at section boundaries (600 words, 100-word overlap). Docling runs its layout and OCR models on GPU when available, which brings per-PDF parse time down to 7-35 seconds. Retrieved chunks are coherent on their own.
-
-For multi-turn dialogue, I kept sessions opt-in. Stateless requests are cache-eligible and a session only starts when the client passes back a `session_id`. This keeps single questions fast and cache-friendly while allowing follow-ups when needed.
-
-The ingestion pipeline runs as an Airflow DAG. It's overkill for five sequential tasks, but it gives retry logic, task isolation, and a UI to inspect past runs, which reflects how production pipelines are actually built.
-
-### Request Flow
-
-```mermaid
-flowchart TD
-    GU(Gradio UI)
-    GU -->|"query + optional session_id"| API[FastAPI]
-    API --> Q{"session_id provided?"}
-
-    Q -->|yes| HL[Load history from Redis]
-    Q -->|no| CC{"Exact cache hit?"}
-
-    CC -->|yes| RET[Return cached response]
-    RET --> GU
-
-    CC -->|no| EMB[Jina embed query]
-    HL --> EMB
-
-    EMB --> OS[OpenSearch hybrid search]
-    OS --> PB[Build prompt with history]
-    PB --> LLM[Ollama LLM]
-    LLM --> SH[Persist turn to Redis]
-
-    SH --> Q2{"session_id provided?"}
-    Q2 -->|no| SC[Store in exact-match cache]
-    Q2 -->|yes| RESP[Return response]
-    SC --> RESP
-    RESP --> GU
-```
-
-### Ingestion Pipeline
+## Architecture
 
 ```mermaid
 flowchart LR
-    AX[arXiv API] -->|fetch papers| DL[Download PDFs]
-    DL --> DC[Docling parser]
-    DC -->|sections + metadata| CK[Text chunker]
-    CK -->|600-word chunks| EM[Jina embed]
-    EM -->|1024-dim vectors| OS[OpenSearch index]
-    DC -->|paper metadata| PG[PostgreSQL]
+    subgraph Ingestion["Ingestion (Airflow, weekdays)"]
+        AX[arXiv API] -->|rolling window + revisions| PG[(PostgreSQL<br/>source of truth)]
+        PG -->|PDF backlog| DC[Docling parser]
+        DC --> PG
+        PG -->|version watermark| IX[Chunk + embed<br/>Jina v3]
+        IX -->|idempotent upsert| OS[(OpenSearch<br/>BM25 + k-NN, behind alias)]
+    end
+
+    subgraph Serving["Serving (FastAPI)"]
+        UI[Gradio UI] --> API[FastAPI /ask, /stream]
+        API --> RC[(Redis cache)]
+        API --> RS[(Redis state<br/>sessions)]
+        API -->|hybrid search, RRF| OS
+        API --> LLM[Ollama LLM]
+        API -.traces.-> LF[Langfuse]
+    end
 ```
 
-### Performance Numbers
+PostgreSQL is the system of record. The OpenSearch index is derived data and can be rebuilt from it at any time without downtime.
+
+## Engineering Highlights
+
+**Retrieval quality**
+- Hybrid search: BM25 and k-NN fused with Reciprocal Rank Fusion, which catches both exact terminology and paraphrases without hand-tuned weights.
+- Structure-aware chunking: Docling extracts sections, and chunks follow section boundaries (600 words, 100 overlap) instead of arbitrary character windows.
+
+**Data pipeline correctness**
+- Idempotent indexing: chunks get deterministic IDs (`arxiv_id:chunk_index`), and stale chunks are removed only after the new ones are fully written. Retries never duplicate, and failures never drop a paper from search.
+- Change tracking with a row version counter, not timestamps: two writes within one clock tick, or a clock moving backwards, cannot hide an update from the indexer.
+- Complete ingestion: an overlapping rolling window re-scans recent days, because arXiv publishes late submissions a day later. A second query sorted by last-updated date catches revisions of older papers. The writes are idempotent, so overlap costs API calls, not re-processing.
+- Per-paper transactions, and a PDF retry budget that separates permanent failures (over page limits) from transient ones.
+- Zero-downtime rebuilds: a new index is built next to the live one, then an atomic alias swap. Papers that changed mid-rebuild are re-queued automatically. A single-slot Airflow pool keeps one writer on the index at a time.
+- Schema managed by Alembic, run as a one-shot service before anything else starts, serialized with a Postgres advisory lock.
+
+**Resilience**
+- Outages are reported, never disguised: search or LLM failures return `503`, not a fake "no relevant results".
+- Optional dependencies fail open. Redis has sub-second timeouts and a circuit breaker; without a Jina key, search degrades to BM25; Langfuse failures never affect requests.
+- Blocking I/O (OpenSearch, Docling) runs off the event loop, and health checks run concurrently with per-check timeouts.
+- The answer cache is invalidated when the corpus changes (a generation counter in the cache key). Sessions live in a separate Redis instance that never evicts.
+
+## Testing
+
+```bash
+uv run pytest          # 222 tests, about 20 s, no running services needed
+```
+
+External systems are replaced by fakes at their boundaries: SQLite for Postgres, in-memory models of OpenSearch's bulk and alias APIs, and `httpx.MockTransport` for arXiv and Ollama. Coverage includes:
+
+- **Fault injection:** search or LLM down returns 503; Redis failing trips the breaker; a truncated LLM stream is never cached; a hung dependency is reported within the health-check timeout.
+- **Data correctness:** re-indexing is idempotent; a paper edited mid-rebuild is re-queued; a timestamp collision is still detected; migrations work on fresh, legacy and partially migrated schemas.
+- **Units:** chunking, query building, pagination, rate limiting, ID parsing.
+
+## Performance
 
 | Metric | Value |
 |---|---|
-| Query embedding | ~370ms (Jina API round-trip) |
-| Hybrid search | ~72ms (BM25 + k-NN via RRF) |
-| Cached response | ~390ms (145x faster than full LLM call) |
-| LLM generation (Llama 1B, Ollama on CPU) | ~51s |
-| PDF parsing (Docling on GPU) | 7-35s per paper |
-| Cache TTL | 6h exact-match, 24h session history |
-| Chunk size | 600 words, 100-word overlap |
-| Embedding dimensions | 1024 (jina-embeddings-v3) |
+| Query embedding | ~370 ms (Jina API round trip) |
+| Hybrid search | ~72 ms (BM25 + k-NN via RRF) |
+| Cached response | ~390 ms (145x faster than a full LLM call) |
+| LLM generation (Llama 3.2 1B, Ollama on CPU) | ~51 s |
+| PDF parsing (Docling on GPU) | 7-35 s per paper |
 
-Retrieval and embedding takes under 500ms combined. The LLM is the bottleneck by a large margin. Docling already uses the GPU for parsing, but Ollama runs CPU-only inside Docker since the container has no GPU passthrough configured. Switching Ollama to a GPU runtime would bring generation from ~51s to under 2s.
+Retrieval and embedding take under 500 ms combined. Generation dominates because Ollama runs on CPU inside Docker; enabling GPU passthrough is the single biggest latency win (see below).
 
----
+## Quick Start
 
-## Stack
-
-| Layer | Technology | Why |
-|---|---|---|
-| API | FastAPI | Async-native, automatic OpenAPI docs |
-| LLM | Ollama (Llama 3.2) | Local inference, no API cost, swappable models |
-| Embeddings | Jina AI (`jina-embeddings-v3`) | Search-specific task modes outperform general sentence transformers on retrieval |
-| Search | OpenSearch (BM25 + k-NN + RRF) | One index for both keyword and vector search, no separate vector DB |
-| PDF parsing | Docling (GPU-accelerated) | Extracts section structure instead of raw text, runs layout and OCR models on CUDA when available |
-| Caching + sessions | Redis (two instances) | TTL-native; the answer cache evicts freely, while sessions live in a separate instance that never evicts |
-| Orchestration | Apache Airflow | Retry logic, task isolation, run history |
-| Observability | Langfuse (self-hosted) | End-to-end traces: embed, search, prompt construction, generation |
-| Database | PostgreSQL | Paper metadata and Airflow state |
-| UI | Gradio | Fast to build, streaming SSE support |
-| Packaging | Docker Compose + uv | Single `make start` brings up all 12 services |
-
----
-
-## Demo
-
-**Repo:** [github.com/aksh-ay06/RAG](https://github.com/aksh-ay06/RAG)
-
-To run it locally:
+Requires Docker and a free [Jina AI](https://jina.ai/) API key.
 
 ```bash
-git clone https://github.com/aksh-ay06/RAG.git
-cd RAG
-cp .env .env.local        # add your Jina API key (free tier)
-make start                # pulls and starts all 12 services
+git clone https://github.com/aksh-ay06/RAG.git && cd RAG
+cp .env.example .env              # set JINA_API_KEY and the two Langfuse secrets
+docker compose up --build -d      # migrations run first, then 12 services start
 docker exec rag-ollama ollama pull llama3.2:1b
-uv run python gradio_launcher.py
+uv run python gradio_launcher.py  # chat UI at http://localhost:7861
 ```
 
-Open http://localhost:7861 and start asking questions.
+`make start`, `make migrate` and `make test` wrap the same commands on macOS and Linux.
 
 | Service | URL |
 |---|---|
 | Chat UI | http://localhost:7861 |
 | API docs | http://localhost:8000/docs |
+| Health | http://localhost:8000/api/v1/health |
 | Airflow | http://localhost:8080 |
-| Langfuse traces | http://localhost:3000 |
+| Langfuse | http://localhost:3000 |
 
-The only external dependency is a free [Jina AI](https://jina.ai/) API key for embeddings. Without one, the API still runs and answers with keyword (BM25) search only.
+**Operations:** trigger `arxiv_reindex_all` in Airflow to rebuild the index from Postgres (add `recreate_index` for mapping changes). The daily report shows ingestion and backlog sizes, and warns when the PDF backlog outgrows `ARXIV__MAX_PDFS_PER_RUN`.
 
-A few operational notes:
+## Project Layout
 
-- Database migrations (Alembic) run automatically as the `migrate` service before the API and Airflow start. When running the API outside Docker, run `make migrate` first.
-- To rebuild the search index from PostgreSQL, for example after changing chunking or the embedding model, trigger the `arxiv_reindex_all` DAG in Airflow. Search stays up while it runs. Use `recreate_index` for mapping changes: it builds a new index alongside the old one and swaps them atomically.
-- The default passwords are for local use. Set `POSTGRES_PASSWORD` and `AIRFLOW_ADMIN_PASSWORD` in `.env` for anything shared; `ENVIRONMENT=production` refuses to start with the development defaults.
-
----
+```
+src/
+  routers/        /ask, /stream, /hybrid-search, /health
+  services/       rag (pipeline), opensearch, cache, arxiv, pdf_parser,
+                  indexing, embeddings, ollama, langfuse
+  repositories/   paper persistence (caller owns transactions)
+  models/, schemas/, config.py
+airflow/dags/     daily ingestion DAG, manual index-rebuild DAG
+migrations/       Alembic schema and data migrations
+tests/            unit, integration and fault-injection tests
+```
 
 ## What I'd Improve Next
 
-**Smarter retrieval**
-The current pipeline embeds the raw query. Query expansion, where the system generates hypothetical answers or alternate phrasings before embedding, consistently improves recall on dense technical text. HyDE (Hypothetical Document Embeddings) would be the first thing I'd add.
-
-**Reranking**
-RRF blends BM25 and vector scores well, but a cross-encoder reranker applied to the top-20 candidates before sending to the LLM would improve the quality of the final top-5 noticeably. This matters most for long, multi-concept queries.
-
-**Better chunking**
-Section-based chunking is a big step up from character splits, but sections vary a lot in length. A late-chunking approach, where you embed the full section then split for storage, preserves more context in the vectors.
-
-**Authentication and persistent sessions**
-Refreshing the page loses the session right now. A simple auth layer would let users resume previous conversations and build up a personal history of questions across sessions.
-
-**GPU support for Ollama**
-Docling already picks up the GPU automatically on the host. Ollama is the remaining bottleneck since the Docker container has no GPU passthrough. Adding an `nvidia` runtime flag to the compose config would drop generation latency from ~51s to under 2s without changing anything else in the stack.
-
-**Evaluation harness**
-There's no automated way to measure retrieval quality or answer faithfulness right now. Adding a RAGAS-based eval against a small golden dataset would make it possible to compare chunking strategies, model swaps, or prompt changes with actual numbers.
+- **Evaluation harness:** RAGAS against a small golden set, to compare chunking, retrieval and prompt changes with numbers instead of impressions.
+- **Reranking:** a cross-encoder over the top 20 fused candidates before generation.
+- **Query expansion:** HyDE (embedding a hypothetical answer) to improve recall on dense technical text.
+- **GPU inference:** NVIDIA runtime for the Ollama container, which would cut generation from ~51 s to an expected ~2 s.
+- **Accounts:** authentication, so conversations persist across devices and page reloads.
