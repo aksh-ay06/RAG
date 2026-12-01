@@ -146,6 +146,27 @@ class PaperRepository:
         )
         return list(self.session.scalars(stmt))
 
+    def reset_index_watermark(self) -> int:
+        """Mark every paper as needing (re)indexing, e.g. to rebuild the search index
+        from PostgreSQL after a mapping or embedding-model change.
+
+        A bulk UPDATE: ``version`` is unchanged, since the papers themselves did not
+        change. Does not commit.
+
+        :returns: Number of papers reset
+        """
+        stmt = (
+            update(Paper)
+            .where(Paper.indexed_version.is_not(None))
+            .values(indexed_version=None, updated_at=Paper.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        return self.session.execute(stmt).rowcount
+
+    def count_pending_index(self) -> int:
+        stmt = select(func.count(Paper.id)).where(or_(Paper.indexed_version.is_(None), Paper.version != Paper.indexed_version))
+        return self.session.scalar(stmt) or 0
+
     def mark_indexed(self, paper_id: UUID, indexed_version: int) -> bool:
         """Record that ``version == indexed_version`` of the paper is indexed.
 
