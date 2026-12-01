@@ -71,17 +71,20 @@ class RAGPromptBuilder:
 
         return prompt
 
-    def create_structured_prompt(self, query: str, chunks: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def create_structured_prompt(
+        self, query: str, chunks: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None
+    ) -> Dict[str, Any]:
         """Create a prompt for Ollama with structured output format.
 
         Args:
             query: User's question
             chunks: List of retrieved chunks
+            history: Optional list of prior conversation turns (role/content dicts)
 
         Returns:
             Dictionary with prompt and format schema for Ollama
         """
-        prompt_text = self.create_rag_prompt(query, chunks)
+        prompt_text = self.create_rag_prompt(query, chunks, history)
 
         # Return prompt with Pydantic model schema for structured output
         return {

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime
@@ -548,7 +549,14 @@ class ArxivClient:
         return self.pdf_cache_dir / safe_filename
 
     async def _download_with_retry(self, url: str, path: Path, max_retries: Optional[int] = None) -> bool:
-        """Download a file with retry logic."""
+        """Download a file with retry logic.
+
+        The body is streamed into a temporary ``.part`` file next to ``path`` and only
+        renamed into place once the download completes. ``os.replace`` is atomic on the
+        same filesystem, so ``path`` either does not exist or holds a complete file:
+        an interrupted or failed download can never leave a truncated PDF that later
+        runs would treat as a valid cache hit. The temporary file is always removed.
+        """
         if max_retries is None:
             max_retries = self._settings.download_max_retries
 
@@ -557,14 +565,23 @@ class ArxivClient:
         # Respect rate limits
         await asyncio.sleep(self.rate_limit_delay)
 
+        tmp_path = path.with_name(path.name + ".part")
+        try:
+            return await self._download_attempts(url, path, tmp_path, max_retries)
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    async def _download_attempts(self, url: str, path: Path, tmp_path: Path, max_retries: int) -> bool:
+        """Run download attempts into ``tmp_path``, promoting it to ``path`` on success."""
         for attempt in range(max_retries):
             try:
                 async with httpx.AsyncClient(timeout=float(self.timeout_seconds)) as client:
                     async with client.stream("GET", url) as response:
                         response.raise_for_status()
-                        with open(path, "wb") as f:
+                        with open(tmp_path, "wb") as f:
                             async for chunk in response.aiter_bytes():
                                 f.write(chunk)
+                os.replace(tmp_path, path)
                 logger.info(f"Successfully downloaded to {path.name}")
                 return True
 
@@ -590,8 +607,5 @@ class ArxivClient:
                 logger.error(f"Unexpected download error: {e}")
                 raise PDFDownloadException(f"Unexpected error during PDF download: {e}")
 
-        # Clean up partial download
-        if path.exists():
-            path.unlink()
-
+        # Only reached when max_retries < 1 (no attempt made).
         return False

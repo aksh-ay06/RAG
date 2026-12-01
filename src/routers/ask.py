@@ -181,14 +181,18 @@ async def ask_question(
                 rag_tracer.end_request(trace, response.answer, time.time() - start_time)
                 return response
 
-            # Build prompt (inject history when present)
+            # Build prompt (inject history when present). The same history is passed to
+            # the LLM below so the traced prompt matches what the model actually sees.
+            prompt_history = history or None
             with rag_tracer.trace_prompt_construction(trace, chunks) as prompt_span:
-                final_prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, history or None)
+                final_prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, prompt_history)
                 rag_tracer.end_prompt(prompt_span, final_prompt)
 
             # Generate answer
             with rag_tracer.trace_generation(trace, request.model, final_prompt) as gen_span:
-                rag_response = await ollama_client.generate_rag_answer(query=request.query, chunks=chunks, model=request.model)
+                rag_response = await ollama_client.generate_rag_answer(
+                    query=request.query, chunks=chunks, model=request.model, history=prompt_history
+                )
                 answer = rag_response.get("answer", "Unable to generate answer")
                 rag_tracer.end_generation(gen_span, answer, request.model)
 
@@ -256,16 +260,18 @@ async def ask_question_stream(
                 search_mode = _search_mode(request.use_hybrid)
                 yield f"data: {json.dumps({'sources': sources, 'chunks_used': len(chunks), 'search_mode': search_mode, 'session_id': session_id})}\n\n"
 
-                # Build prompt (inject history when present)
+                # Build prompt (inject history when present). The same history is passed to
+                # the LLM below so the traced prompt matches what the model actually sees.
+                prompt_history = history or None
                 with rag_tracer.trace_prompt_construction(trace, chunks) as prompt_span:
-                    final_prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, history or None)
+                    final_prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, prompt_history)
                     rag_tracer.end_prompt(prompt_span, final_prompt)
 
                 # Stream generation
                 with rag_tracer.trace_generation(trace, request.model, final_prompt) as gen_span:
                     full_response = ""
                     async for chunk in ollama_client.generate_rag_answer_stream(
-                        query=request.query, chunks=chunks, model=request.model
+                        query=request.query, chunks=chunks, model=request.model, history=prompt_history
                     ):
                         if chunk.get("response"):
                             text_chunk = chunk["response"]

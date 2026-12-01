@@ -485,3 +485,36 @@ async def test_stream_cache_failure_does_not_break_request(base_payload):
 
     assert status == 200
     assert events[-1].get("done") is True
+
+
+# ---------------------------------------------------------------------------
+# History must reach the LLM (regression)
+# ---------------------------------------------------------------------------
+
+
+async def test_stream_session_history_is_passed_to_llm(base_payload):
+    history = [
+        {"role": "user", "content": "What is attention?"},
+        {"role": "assistant", "content": "A mechanism for weighting inputs."},
+    ]
+    captured = {}
+
+    async def _stream(*args, **kwargs):
+        captured.update(kwargs)
+        yield {"response": "ok"}
+        yield {"done": True}
+
+    ollama = MagicMock()
+    ollama.generate_rag_answer_stream = _stream
+    cache = make_fake_cache()
+    cache.get_session_history.return_value = history
+    app = make_app(
+        opensearch=make_fake_opensearch(),
+        embeddings=make_fake_embeddings(),
+        ollama=ollama,
+        langfuse_tracer=make_fake_langfuse(),
+        cache=cache,
+    )
+    await post_stream(app, {**base_payload, "session_id": "s1"})
+
+    assert captured["history"] == history
