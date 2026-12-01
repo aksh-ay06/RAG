@@ -1,9 +1,6 @@
 import logging
-import sys
 from functools import lru_cache
 from typing import Any, Tuple
-
-sys.path.insert(0, "/opt/airflow")
 
 from src.db.factory import make_database
 from src.services.arxiv.factory import make_arxiv_client
