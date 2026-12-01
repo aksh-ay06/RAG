@@ -60,7 +60,7 @@ async def lifespan(app: FastAPI):
 
     if app.state.embeddings_service:
         await app.state.embeddings_service.close()
-    await app.state.cache_client.redis.aclose()
+    await app.state.cache_client.close()
     app.state.langfuse_tracer.shutdown()
     app.state.database.teardown()
     logger.info("API shutdown complete")

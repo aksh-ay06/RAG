@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, Iterator, List, Optional
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
@@ -76,17 +76,20 @@ class PaperRepository:
         Excludes permanent failures and papers that have failed ``max_attempts``
         times, so unfixable PDFs stop consuming the per-run PDF budget.
         """
-        stmt = (
-            select(Paper)
-            .where(
-                Paper.pdf_processed.is_(False),
-                Paper.pdf_failed_permanently.is_(False),
-                Paper.pdf_attempts < max_attempts,
-            )
-            .order_by(Paper.published_date.desc())
-            .limit(limit)
-        )
+        stmt = select(Paper).where(*_pdf_backlog_filter(max_attempts)).order_by(Paper.published_date.desc()).limit(limit)
         return list(self.session.scalars(stmt))
+
+    def count_pdf_backlog(self, max_attempts: int) -> int:
+        """Number of papers ``get_pdf_backlog`` would still return."""
+        return self.session.scalar(select(func.count(Paper.id)).where(*_pdf_backlog_filter(max_attempts))) or 0
+
+    def count_pdf_given_up(self, max_attempts: int) -> int:
+        """Papers whose PDF will not be retried: permanent failures or out of attempts."""
+        stmt = select(func.count(Paper.id)).where(
+            Paper.pdf_processed.is_(False),
+            or_(Paper.pdf_failed_permanently.is_(True), Paper.pdf_attempts >= max_attempts),
+        )
+        return self.session.scalar(stmt) or 0
 
     def record_pdf_failure(self, paper_id: UUID, error: str, permanent: bool) -> None:
         """Count a failed PDF attempt.
@@ -163,6 +166,38 @@ class PaperRepository:
         )
         return self.session.execute(stmt).rowcount
 
+    def iter_papers(self, batch_size: int = 200) -> Iterator[List[Paper]]:
+        """Every paper, in batches ordered by id (keyset pagination: stable while
+        rows change, and never loads the whole table at once)."""
+        last_id = None
+        while True:
+            stmt = select(Paper).order_by(Paper.id).limit(batch_size)
+            if last_id is not None:
+                stmt = stmt.where(Paper.id > last_id)
+            batch = list(self.session.scalars(stmt))
+            if not batch:
+                return
+            yield batch
+            last_id = batch[-1].id
+
+    def replace_index_watermarks(self, indexed_versions: Dict[UUID, int]) -> None:
+        """Set every paper's watermark to the version in ``indexed_versions`` (or
+        none), e.g. after swapping in a rebuilt index that holds exactly those
+        versions. Papers that changed meanwhile, or are missing, become pending.
+
+        Bulk UPDATEs: row versions are not incremented. Does not commit.
+        """
+        self.session.execute(
+            update(Paper).values(indexed_version=None, updated_at=Paper.updated_at).execution_options(synchronize_session=False)
+        )
+        for paper_id, version in indexed_versions.items():
+            self.session.execute(
+                update(Paper)
+                .where(Paper.id == paper_id)
+                .values(indexed_version=version, updated_at=Paper.updated_at)
+                .execution_options(synchronize_session=False)
+            )
+
     def count_pending_index(self) -> int:
         stmt = select(func.count(Paper.id)).where(or_(Paper.indexed_version.is_(None), Paper.version != Paper.indexed_version))
         return self.session.scalar(stmt) or 0
@@ -209,3 +244,12 @@ class PaperRepository:
                 setattr(existing_paper, key, value)
             return self.update(existing_paper)
         return self.create(paper_create)
+
+
+def _pdf_backlog_filter(max_attempts: int) -> tuple:
+    """Conditions for a paper whose PDF still needs (and may still get) processing."""
+    return (
+        Paper.pdf_processed.is_(False),
+        Paper.pdf_failed_permanently.is_(False),
+        Paper.pdf_attempts < max_attempts,
+    )

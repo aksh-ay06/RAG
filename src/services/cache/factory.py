@@ -8,12 +8,14 @@ from src.services.cache.client import CORPUS_GENERATION_KEY, CacheClient
 logger = logging.getLogger(__name__)
 
 
-def _redis_kwargs(redis_settings: RedisSettings) -> dict:
+def _redis_kwargs(redis_settings: RedisSettings, state: bool = False) -> dict:
+    """Connection settings for the cache instance, or the state instance if one is configured."""
+    use_state = state and bool(redis_settings.state_host)
     return {
-        "host": redis_settings.host,
-        "port": redis_settings.port,
+        "host": redis_settings.state_host if use_state else redis_settings.host,
+        "port": redis_settings.state_port if use_state else redis_settings.port,
         "password": redis_settings.password or None,
-        "db": redis_settings.db,
+        "db": redis_settings.state_db if use_state else redis_settings.db,
         "decode_responses": redis_settings.decode_responses,
         "socket_timeout": redis_settings.socket_timeout,
         "socket_connect_timeout": redis_settings.socket_connect_timeout,
@@ -27,12 +29,15 @@ async def make_cache_client(settings: Settings) -> CacheClient:
     fails open per call and resumes using Redis once it is back, instead of the
     process running without a cache until it is restarted.
     """
-    client = CacheClient(aioredis.Redis(**_redis_kwargs(settings.redis)), settings.redis)
-    try:
-        await client.redis.ping()
-        logger.info(f"Connected to Redis at {settings.redis.host}:{settings.redis.port}")
-    except Exception as e:
-        logger.warning(f"Redis unreachable at startup ({e}); caching and session history are disabled until it recovers")
+    state_client = aioredis.Redis(**_redis_kwargs(settings.redis, state=True)) if settings.redis.state_host else None
+    client = CacheClient(aioredis.Redis(**_redis_kwargs(settings.redis)), settings.redis, state_client=state_client)
+    roles = [("cache", client.redis)] + ([("state", client.state)] if client.separate_state_instance else [])
+    for role, connection in roles:
+        try:
+            await connection.ping()
+            logger.info(f"Connected to Redis ({role})")
+        except Exception as e:
+            logger.warning(f"Redis ({role}) unreachable at startup ({e}); continuing without it until it recovers")
     return client
 
 
@@ -43,7 +48,7 @@ def bump_corpus_generation(settings: Settings) -> bool:
     worst case is that stale answers are served until their TTL expires.
     """
     try:
-        client = redis.Redis(**_redis_kwargs(settings.redis))
+        client = redis.Redis(**_redis_kwargs(settings.redis, state=True))
         generation = client.incr(CORPUS_GENERATION_KEY)
         logger.info(f"Corpus generation is now {generation}; cached answers from earlier generations are no longer served")
         return True

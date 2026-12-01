@@ -49,6 +49,9 @@ fetch_task = PythonOperator(
 index_hybrid_task = PythonOperator(
     task_id="index_papers_hybrid",
     python_callable=index_papers_hybrid,
+    # Single-slot pool shared with arxiv_reindex_all: one writer to the search
+    # index at a time, so a rebuild's alias swap cannot race daily indexing.
+    pool="search_index_writer",
     dag=dag,
 )
 

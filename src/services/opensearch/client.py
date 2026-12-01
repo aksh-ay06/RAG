@@ -1,10 +1,12 @@
 """Unified OpenSearch client supporting both simple BM25 and hybrid search."""
 
+import copy
 import logging
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from opensearchpy import OpenSearch
-from opensearchpy.exceptions import NotFoundError
+from opensearchpy.exceptions import NotFoundError, RequestError
 from src.config import Settings
 from src.exceptions import SearchUnavailableError
 
@@ -43,20 +45,20 @@ class OpenSearchClient:
             return False
 
     def get_index_stats(self) -> Dict[str, Any]:
-        """Get statistics for the hybrid index."""
+        """Document counts for the index (summed over the physical indices behind the alias)."""
         try:
             if not self.client.indices.exists(index=self.index_name):
                 return {"index_name": self.index_name, "exists": False, "document_count": 0}
 
-            stats_response = self.client.indices.stats(index=self.index_name)
-            index_stats = stats_response["indices"][self.index_name]["total"]
-
+            per_index = self.client.indices.stats(index=self.index_name)["indices"]
+            totals = [stats["total"] for stats in per_index.values()]
             return {
                 "index_name": self.index_name,
+                "physical_indices": sorted(per_index),
                 "exists": True,
-                "document_count": index_stats["docs"]["count"],
-                "deleted_count": index_stats["docs"]["deleted"],
-                "size_in_bytes": index_stats["store"]["size_in_bytes"],
+                "document_count": sum(t["docs"]["count"] for t in totals),
+                "deleted_count": sum(t["docs"]["deleted"] for t in totals),
+                "size_in_bytes": sum(t["store"]["size_in_bytes"] for t in totals),
             }
 
         except Exception as e:
@@ -64,37 +66,105 @@ class OpenSearchClient:
             return {"index_name": self.index_name, "exists": False, "document_count": 0, "error": str(e)}
 
     def setup_indices(self, force: bool = False) -> Dict[str, bool]:
-        """Setup the hybrid search index and RRF pipeline."""
-        results = {}
-        results["hybrid_index"] = self._create_hybrid_index(force)
-        results["rrf_pipeline"] = self._create_rrf_pipeline(force)
-        return results
+        """Set up the chunk index (behind its alias) and the RRF pipeline.
 
-    def _create_hybrid_index(self, force: bool = False) -> bool:
-        """Create hybrid index for all search types (BM25, vector, hybrid).
-
-        :param force: If True, recreate index even if it exists
-        :returns: True if created, False if already exists
+        :param force: Replace the index with a new, empty one (atomic alias swap).
+            To rebuild with data and no downtime, use the arxiv_reindex_all DAG.
         """
-        try:
-            if force and self.client.indices.exists(index=self.index_name):
-                self.client.indices.delete(index=self.index_name)
-                logger.info(f"Deleted existing hybrid index: {self.index_name}")
+        if force:
+            self.point_alias_at(self.create_physical_index())
+            hybrid_index = True
+        else:
+            hybrid_index = self._create_hybrid_index()
+        return {"hybrid_index": hybrid_index, "rrf_pipeline": self._create_rrf_pipeline(force)}
 
-            if not self.client.indices.exists(index=self.index_name):
-                mapping = chunks_index_mapping(
-                    dimension=self.settings.opensearch.vector_dimension, space_type=self.settings.opensearch.vector_space_type
-                )
-                self.client.indices.create(index=self.index_name, body=mapping)
-                logger.info(f"Created hybrid index: {self.index_name}")
-                return True
+    # ------------------------------------------------------------------
+    # Index lifecycle. ``index_name`` is an alias: reads and writes go through it,
+    # while the data lives in a physical index ("<alias>-<suffix>") that can be
+    # rebuilt side by side and swapped in atomically.
+    # ------------------------------------------------------------------
 
-            logger.info(f"Hybrid index already exists: {self.index_name}")
+    def _create_hybrid_index(self) -> bool:
+        """Create the first physical index and its alias if neither exists.
+
+        :returns: True if created, False if the index (or a legacy concrete index of
+            the same name) already exists
+        """
+        if self.client.indices.exists(index=self.index_name):
+            logger.info(f"Search index already exists: {self.index_name}")
             return False
 
-        except Exception:
-            logger.exception("Error creating hybrid index")
-            raise
+        # A fixed name for the first index: API workers starting together all try
+        # to create it, one wins, and the rest attach the alias to the same index.
+        # (Timestamped names would give the alias several indices, which cannot
+        # accept writes.)
+        initial = f"{self.index_name}-v1"
+        try:
+            self.client.indices.create(index=initial, body=self._mapping())
+            logger.info(f"Created search index {initial}")
+        except RequestError as e:
+            if "resource_already_exists" not in str(e):
+                raise
+        self.client.indices.update_aliases(body={"actions": [{"add": {"index": initial, "alias": self.index_name}}]})
+        return True
+
+    def create_physical_index(self) -> str:
+        """Create a new, empty physical index (not yet behind the alias) and return its name."""
+        name = f"{self.index_name}-{datetime.now(timezone.utc):%Y%m%d%H%M%S%f}"
+        self.client.indices.create(index=name, body=self._mapping())
+        logger.info(f"Created physical index {name}")
+        return name
+
+    def physical_indices(self) -> List[str]:
+        """Physical indices currently behind the alias (empty if there is no alias)."""
+        try:
+            return sorted(self.client.indices.get_alias(name=self.index_name))
+        except NotFoundError:
+            return []
+
+    def point_alias_at(self, new_index: str) -> None:
+        """Atomically make the alias serve ``new_index``, then delete the indices it replaced.
+
+        A legacy concrete index with the alias's own name (from before aliases were
+        used) is removed in the same atomic update, so there is no moment without an
+        index under that name.
+        """
+        previous = self.physical_indices()
+        legacy_concrete = not previous and self.client.indices.exists(index=self.index_name)
+
+        actions: List[Dict[str, Any]] = []
+        if legacy_concrete:
+            actions.append({"remove_index": {"index": self.index_name}})
+        actions += [{"remove": {"index": index, "alias": self.index_name}} for index in previous if index != new_index]
+        actions.append({"add": {"index": new_index, "alias": self.index_name}})
+        self.client.indices.update_aliases(body={"actions": actions})
+        logger.info(f"Alias {self.index_name} now serves {new_index}")
+
+        for index in previous:
+            if index == new_index:
+                continue
+            try:
+                self.client.indices.delete(index=index)
+                logger.info(f"Deleted replaced index {index}")
+            except Exception as e:
+                logger.warning(f"Could not delete replaced index {index}: {e}; delete it manually")
+
+    def delete_physical_index(self, name: str) -> None:
+        """Delete a physical index that is not behind the alias (e.g. an aborted rebuild)."""
+        if name in self.physical_indices():
+            raise ValueError(f"Refusing to delete {name}: it is serving searches")
+        self.client.indices.delete(index=name)
+
+    def for_index(self, name: str) -> "OpenSearchClient":
+        """A client that reads and writes one physical index directly (for rebuilds)."""
+        clone = copy.copy(self)
+        clone.index_name = name
+        return clone
+
+    def _mapping(self) -> Dict[str, Any]:
+        return chunks_index_mapping(
+            dimension=self.settings.opensearch.vector_dimension, space_type=self.settings.opensearch.vector_space_type
+        )
 
     def _create_rrf_pipeline(self, force: bool = False) -> bool:
         """Create the RRF search pipeline used by native hybrid search.
@@ -156,15 +226,7 @@ class OpenSearchClient:
 
             response = self.client.search(index=self.index_name, body=search_body)
 
-            results = {"total": response["hits"]["total"]["value"], "hits": []}
-
-            for hit in response["hits"]["hits"]:
-                chunk = hit["_source"]
-                chunk["score"] = hit["_score"]
-                chunk["chunk_id"] = hit["_id"]
-                results["hits"].append(chunk)
-
-            return results
+            return {"total": response["hits"]["total"]["value"], "hits": [self._hit_to_chunk(hit) for hit in response["hits"]["hits"]]}
 
         except Exception as e:
             logger.exception(f"Vector search error: {e}")
@@ -197,7 +259,9 @@ class OpenSearchClient:
         try:
             # If no embedding provided or hybrid disabled, use BM25 only
             if not query_embedding or not use_hybrid:
-                return self._search_bm25_only(query=query, size=size, from_=from_, categories=categories, latest=latest)
+                return self._search_bm25_only(
+                    query=query, size=size, from_=from_, categories=categories, latest=latest, min_score=min_score
+                )
 
             # Use native OpenSearch hybrid search with RRF pipeline
             return self._search_hybrid_native(
@@ -215,35 +279,29 @@ class OpenSearchClient:
             raise SearchUnavailableError(f"Search failed: {e}") from e
 
     def _search_bm25_only(
-        self, query: str, size: int, from_: int, categories: Optional[List[str]], latest: bool
+        self, query: str, size: int, from_: int, categories: Optional[List[str]], latest: bool, min_score: float = 0.0
     ) -> Dict[str, Any]:
-        """Pure BM25 search implementation."""
-        builder = QueryBuilder(
-            query=query,
-            size=size,
-            from_=from_,
-            categories=categories,
-            latest_papers=latest,
-            search_chunks=True,  # Enable chunk search mode
-        )
-        search_body = builder.build()
+        """Pure BM25 search. ``min_score`` is applied by OpenSearch, so it filters
+        both the hits and the reported total."""
+        search_body = QueryBuilder(
+            query=query, size=size, from_=from_, categories=categories, latest_papers=latest, search_chunks=True
+        ).build()
+        if min_score > 0:
+            search_body["min_score"] = min_score
 
         response = self.client.search(index=self.index_name, body=search_body)
-
-        results = {"total": response["hits"]["total"]["value"], "hits": []}
-
-        for hit in response["hits"]["hits"]:
-            chunk = hit["_source"]
-            chunk["score"] = hit["_score"]
-            chunk["chunk_id"] = hit["_id"]
-
-            if "highlight" in hit:
-                chunk["highlights"] = hit["highlight"]
-
-            results["hits"].append(chunk)
-
+        results = {"total": response["hits"]["total"]["value"], "hits": [self._hit_to_chunk(hit) for hit in response["hits"]["hits"]]}
         logger.info(f"BM25 search for '{query[:50]}...' returned {results['total']} results")
         return results
+
+    @staticmethod
+    def _hit_to_chunk(hit: Dict[str, Any]) -> Dict[str, Any]:
+        chunk = hit["_source"]
+        chunk["score"] = hit["_score"]
+        chunk["chunk_id"] = hit["_id"]
+        if "highlight" in hit:
+            chunk["highlights"] = hit["highlight"]
+        return chunk
 
     def _search_hybrid_native(
         self,
@@ -282,41 +340,37 @@ class OpenSearchClient:
             }
         }
 
+        # With a min_score, the fused scores of every reachable result are needed to
+        # know how many pass the threshold, so fetch them all (at most the pagination
+        # depth) and filter and slice here. Otherwise let OpenSearch paginate.
+        filter_locally = min_score > 0
         search_body = {
-            "size": size,
-            "from": from_,
+            "size": candidate_depth if filter_locally else size,
+            "from": 0 if filter_locally else from_,
             "query": hybrid_query,
             "_source": bm25_search_body["_source"],
             "highlight": bm25_search_body["highlight"],
         }
 
-        # Execute search with RRF pipeline
         response = self.client.search(
             index=self.index_name, body=search_body, params={"search_pipeline": HYBRID_RRF_PIPELINE["id"]}
         )
+        hits = response["hits"]["hits"]
 
-        results = {"total": response["hits"]["total"]["value"], "hits": []}
+        if filter_locally:
+            passing = [hit for hit in hits if hit["_score"] >= min_score]
+            total = len(passing)
+            page = passing[from_ : from_ + size]
+        else:
+            # Total matches across all pages (as BM25 reports), capped at the depth
+            # that is actually reachable.
+            total = min(response["hits"]["total"]["value"], candidate_depth)
+            page = hits
 
-        for hit in response["hits"]["hits"]:
-            if hit["_score"] < min_score:
-                continue
-
-            chunk = hit["_source"]
-            chunk["score"] = hit["_score"]
-            chunk["chunk_id"] = hit["_id"]
-
-            if "highlight" in hit:
-                chunk["highlights"] = hit["highlight"]
-
-            results["hits"].append(chunk)
-
-        # Report total matches across all pages (as BM25 does), not the size of this
-        # page, so clients can paginate. Capped at the depth that is actually reachable.
-        # Note: min_score is applied per page above, so total is an upper bound when it is set.
-        results["total"] = min(results["total"], candidate_depth)
+        results = {"total": total, "hits": [self._hit_to_chunk(hit) for hit in page]}
         logger.info(
             f"Native hybrid search for '{query[:50]}...' returned {len(results['hits'])} hits "
-            f"(from={from_}, total={results['total']})"
+            f"(from={from_}, total={results['total']}, min_score={min_score})"
         )
         return results
 

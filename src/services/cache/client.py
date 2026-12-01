@@ -4,6 +4,11 @@ Redis is optional: every operation fails open (a cache miss, no history, a
 dropped write) rather than failing the request. A circuit breaker stops calling
 Redis for a cooldown period after a failure, so an outage costs one short
 timeout per cooldown instead of one per call.
+
+Two roles, optionally on two instances:
+- cache: disposable cached answers (can be evicted at any time);
+- state: session history and the corpus generation counter, which must not be
+  evicted (losing the counter could re-serve stale cached answers).
 """
 
 import asyncio
@@ -51,28 +56,46 @@ class CircuitBreaker:
 class CacheClient:
     """Exact-match answer cache and per-session conversation history."""
 
-    def __init__(self, redis_client: aioredis.Redis, settings: RedisSettings):
+    def __init__(self, redis_client: aioredis.Redis, settings: RedisSettings, state_client: Optional[aioredis.Redis] = None):
+        """
+        :param redis_client: Instance for cached answers
+        :param state_client: Instance for sessions and the corpus generation; defaults
+            to ``redis_client``, in which case both roles share one circuit breaker
+        """
         self.redis = redis_client
+        self.state = state_client or redis_client
         self.settings = settings
         self.ttl = int(timedelta(hours=settings.ttl_hours).total_seconds())
         self.session_ttl = int(timedelta(hours=settings.session_ttl_hours).total_seconds())
         self.max_history = settings.session_max_messages
         self.breaker = CircuitBreaker(settings.circuit_breaker_cooldown_seconds)
+        self.state_breaker = self.breaker if state_client is None else CircuitBreaker(settings.circuit_breaker_cooldown_seconds)
 
-    async def _guarded(self, operation: str, call: Callable[[], Awaitable[T]], fallback: T) -> T:
+    @property
+    def separate_state_instance(self) -> bool:
+        return self.state is not self.redis
+
+    async def close(self) -> None:
+        await self.redis.aclose()
+        if self.separate_state_instance:
+            await self.state.aclose()
+
+    async def _guarded(self, operation: str, call: Callable[[], Awaitable[T]], fallback: T, state: bool = False) -> T:
         """Run a Redis call; on any failure (or while the breaker is open) return ``fallback``."""
-        if self.breaker.is_open:
+        breaker = self.state_breaker if state else self.breaker
+        if breaker.is_open:
             return fallback
         try:
             result = await call()
         except Exception as e:
-            self.breaker.record_failure()
+            breaker.record_failure()
+            role = "state" if state else "cache"
             logger.warning(
-                f"Redis {operation} failed ({type(e).__name__}: {e}); "
-                f"skipping Redis for {self.breaker.cooldown_seconds:.0f}s"
+                f"Redis {role} {operation} failed ({type(e).__name__}: {e}); "
+                f"skipping it for {breaker.cooldown_seconds:.0f}s"
             )
             return fallback
-        self.breaker.record_success()
+        breaker.record_success()
         return result
 
     # ------------------------------------------------------------------
@@ -96,15 +119,28 @@ class CacheClient:
         key_hash = hashlib.sha256(key_string.encode()).hexdigest()[:16]
         return f"exact_cache:{key_hash}"
 
-    async def _corpus_generation(self) -> int:
-        value = await self.redis.get(CORPUS_GENERATION_KEY)
-        return int(value) if value else 0
+    async def _corpus_generation(self) -> Optional[int]:
+        """The current corpus generation, or None if the state instance cannot be read.
+
+        Without a known generation the answer cache is skipped entirely: guessing
+        (e.g. 0) could serve answers built from an older corpus.
+        """
+
+        async def read() -> int:
+            value = await self.state.get(CORPUS_GENERATION_KEY)
+            return int(value) if value else 0
+
+        return await self._guarded("generation read", read, None, state=True)
 
     async def find_cached_response(self, request: AskRequest) -> Optional[AskResponse]:
         """Cached answer for this exact request against the current corpus, if any."""
 
+        generation = await self._corpus_generation()
+        if generation is None:
+            return None
+
         async def lookup() -> Optional[AskResponse]:
-            key = self._generate_cache_key(request, await self._corpus_generation())
+            key = self._generate_cache_key(request, generation)
             raw = await self.redis.get(key)
             if not raw:
                 return None
@@ -119,8 +155,12 @@ class CacheClient:
     async def store_response(self, request: AskRequest, response: AskResponse) -> bool:
         """Cache an answer for this exact request against the current corpus."""
 
+        generation = await self._corpus_generation()
+        if generation is None:
+            return False
+
         async def store() -> bool:
-            key = self._generate_cache_key(request, await self._corpus_generation())
+            key = self._generate_cache_key(request, generation)
             return bool(await self.redis.set(key, response.model_dump_json(), ex=self.ttl))
 
         return await self._guarded("cache store", store, False)
@@ -137,7 +177,7 @@ class CacheClient:
         """The most recent messages of the session (oldest first)."""
 
         async def load() -> list[dict]:
-            raw = await self.redis.get(self._session_key(session_id))
+            raw = await self.state.get(self._session_key(session_id))
             if not raw:
                 return []
             try:
@@ -146,7 +186,7 @@ class CacheClient:
                 logger.warning(f"Ignoring undecodable history for session {session_id}")
                 return []
 
-        return await self._guarded("history load", load, [])
+        return await self._guarded("history load", load, [], state=True)
 
     async def append_to_session_history(self, session_id: str, user_msg: str, assistant_msg: str) -> None:
         """Append a user/assistant turn atomically and reset the session TTL.
@@ -158,7 +198,7 @@ class CacheClient:
         max_retries = 5
 
         async def append() -> None:
-            async with self.redis.pipeline() as pipe:
+            async with self.state.pipeline() as pipe:
                 for attempt in range(max_retries):
                     try:
                         await pipe.watch(key)
@@ -175,4 +215,4 @@ class CacheClient:
                         await asyncio.sleep(0.05 * (attempt + 1))
             logger.warning(f"Gave up appending session history after {max_retries} conflicts for {session_id}")
 
-        await self._guarded("history append", append, None)
+        await self._guarded("history append", append, None, state=True)

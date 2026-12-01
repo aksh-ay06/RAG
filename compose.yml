@@ -12,6 +12,8 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      redis-state:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/health')\""]
       interval: 30s
@@ -28,6 +30,7 @@ services:
       - POSTGRES_DATABASE_URL=postgresql+psycopg2://rag_user:${POSTGRES_PASSWORD:-rag_password}@postgres:5432/rag_db
       - LANGFUSE__HOST=http://langfuse:3000
       - REDIS__HOST=redis
+      - REDIS__STATE_HOST=redis-state
     networks:
       - rag-network
 
@@ -55,10 +58,29 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
-    # volatile-ttl evicts the keys nearest expiry first. Cached answers (6h TTL)
-    # expire sooner than session histories (24h), so under memory pressure the
-    # disposable cache is shed before users' conversations.
-    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy volatile-ttl
+    # Disposable answer cache: evict anything under memory pressure, no persistence.
+    # Session history and the corpus generation live in redis-state.
+    command: redis-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    networks:
+      - rag-network
+
+  # State that must not be evicted: session history and the corpus generation
+  # counter (losing it could re-serve stale cached answers). Persisted, and with
+  # noeviction a full instance rejects writes instead of silently dropping data.
+  # Keys expire by TTL, which bounds memory.
+  redis-state:
+    image: redis:7-alpine
+    container_name: rag-redis-state
+    volumes:
+      - redis_state_data:/data
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy noeviction
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -136,6 +158,7 @@ services:
       - OPENSEARCH__HOST=http://opensearch:9200
       - OLLAMA_HOST=http://ollama:11434
       - REDIS__HOST=redis
+      - REDIS__STATE_HOST=redis-state
     volumes:
       - ./airflow/dags:/opt/airflow/dags
       - airflow_logs:/opt/airflow/logs
@@ -266,6 +289,7 @@ volumes:
   langfuse_postgres_data:
   clickhouse_data:
   redis_data:
+  redis_state_data:
 
 networks:
   rag-network:

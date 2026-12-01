@@ -62,22 +62,28 @@ async def health_check(
         health = await ollama_client.health_check()
         return ServiceStatus(status=health["status"], message=health["message"])
 
-    async def redis_status() -> ServiceStatus:
-        if cache_client is None:
-            return ServiceStatus(status="unhealthy", message="Cache not configured")
-        await cache_client.redis.ping()
-        return ServiceStatus(status="healthy", message="Connected (optional: requests continue without it)")
+    def redis_status(connection):
+        async def check() -> ServiceStatus:
+            await connection.ping()
+            return ServiceStatus(status="healthy", message="Connected (optional: requests continue without it)")
 
-    names = ["database", "opensearch", "ollama", "redis"]
-    results = await asyncio.gather(
-        _check("database", database_status),
-        _check("opensearch", opensearch_status),
-        _check("ollama", ollama_status),
-        _check("redis", redis_status),
-    )
-    services = dict(zip(names, results))
+        return check
 
-    # Redis is optional, so it does not degrade overall status.
+    async def cache_not_configured() -> ServiceStatus:
+        return ServiceStatus(status="unhealthy", message="Cache not configured")
+
+    checks = {
+        "database": database_status,
+        "opensearch": opensearch_status,
+        "ollama": ollama_status,
+        "redis": redis_status(cache_client.redis) if cache_client is not None else cache_not_configured,
+    }
+    if cache_client is not None and getattr(cache_client, "separate_state_instance", False) is True:
+        checks["redis_state"] = redis_status(cache_client.state)
+    results = await asyncio.gather(*(_check(name, check) for name, check in checks.items()))
+    services = dict(zip(checks, results))
+
+    # Redis is optional, so neither instance degrades overall status.
     required_healthy = all(services[name].status == "healthy" for name in ("database", "opensearch", "ollama"))
     return HealthResponse(
         status="ok" if required_healthy else "degraded",

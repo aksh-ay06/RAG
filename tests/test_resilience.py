@@ -239,7 +239,7 @@ def cache_with_failing_redis(clock: Clock) -> tuple[CacheClient, AsyncMock]:
     redis.get.side_effect = ConnectionError("redis down")
     settings = SimpleNamespace(ttl_hours=1, session_ttl_hours=1, session_max_messages=10, circuit_breaker_cooldown_seconds=30)
     cache = CacheClient(redis, settings)
-    cache.breaker = CircuitBreaker(30, clock=clock)
+    cache.breaker = cache.state_breaker = CircuitBreaker(30, clock=clock)  # one instance: shared breaker
     return cache, redis
 
 
@@ -434,3 +434,55 @@ def test_pdf_cache_cleanup_removes_only_old_files(tmp_path):
     assert remove_old_files(tmp_path, "*.pdf", 30, now) == 1
     assert remove_old_files(tmp_path, "*.part", 1, now) == 1
     assert [p.name for p in tmp_path.iterdir()] == ["new.pdf"]
+
+
+# ---------------------------------------------------------------------------
+# /stream tracing
+# ---------------------------------------------------------------------------
+
+
+class RecordingLangfuse:
+    """Langfuse fake that records which trace each span belongs to and whether the trace was closed."""
+
+    def __init__(self):
+        self.trace = object()
+        self.spans = []
+        self.closed_with = "open"
+
+    @contextmanager
+    def trace_rag_request(self, **kwargs):
+        try:
+            yield self.trace
+        except BaseException as e:
+            self.closed_with = type(e).__name__
+            raise
+        else:
+            self.closed_with = None
+
+    def create_span(self, trace, name, **kwargs):
+        self.spans.append((name, trace))
+        return None
+
+    def update_span(self, *args, **kwargs):
+        pass
+
+
+async def test_stream_traces_retrieval_and_generation_in_one_trace():
+    langfuse = RecordingLangfuse()
+    app = make_app(langfuse=langfuse)
+
+    await post(app, "/stream")
+
+    names = {name for name, trace in langfuse.spans if trace is langfuse.trace}
+    assert {"search_retrieval", "llm_generation"} <= names
+    assert langfuse.closed_with is None  # closed normally once the stream ended
+
+
+async def test_stream_trace_is_closed_when_retrieval_fails():
+    langfuse = RecordingLangfuse()
+    app = make_app(opensearch=fake_opensearch(error=SearchUnavailableError("down")), langfuse=langfuse)
+
+    response = await post(app, "/stream")
+
+    assert response.status_code == 503
+    assert langfuse.closed_with == "SearchUnavailableError"
