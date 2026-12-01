@@ -177,22 +177,25 @@ class MetadataFetcher:
         if not rows:
             return {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0, "errors": []}
 
-        results = await self._process_pdfs_batch([self._to_arxiv_paper(row) for row in rows])
-        parsed, failures = results["parsed_papers"], results.get("failures", {})
+        rows_by_id = {row.arxiv_id: row for row in rows}
         stored = 0
 
-        for row in rows:
-            outcome = parsed.get(row.arxiv_id) or failures.get(row.arxiv_id) or PipelineException("no result")
+        def persist(arxiv_id: str, outcome: PdfOutcome) -> None:
+            """Save one paper's result as soon as it is known. Parsing takes minutes
+            per PDF on CPU, so a batch interrupted part-way (task killed, container
+            restarted) keeps everything parsed before the interruption."""
+            nonlocal stored
+            row = rows_by_id[arxiv_id]
             if isinstance(outcome, ParsedPaper):
-                if _commit_one(session, lambda r=row, p=outcome: self._apply_parsed_content(r, p), f"store PDF content for {row.arxiv_id}"):
+                if _commit_one(session, lambda: self._apply_parsed_content(row, outcome), f"store PDF content for {arxiv_id}"):
                     stored += 1
             else:
                 permanent = is_permanent_pdf_failure(outcome)
                 _commit_one(
-                    session,
-                    lambda r=row, e=outcome, perm=permanent: repo.record_pdf_failure(r.id, str(e), perm),
-                    f"record PDF failure for {row.arxiv_id}",
+                    session, lambda: repo.record_pdf_failure(row.id, str(outcome), permanent), f"record PDF failure for {arxiv_id}"
                 )
+
+        results = await self._process_pdfs_batch([self._to_arxiv_paper(row) for row in rows], on_outcome=persist)
 
         return {
             "attempted": len(rows),
@@ -333,11 +336,16 @@ class MetadataFetcher:
     # PDF download + parse
     # ------------------------------------------------------------------
 
-    async def _process_pdfs_batch(self, papers: List[ArxivPaper]) -> Dict[str, Any]:
+    async def _process_pdfs_batch(
+        self, papers: List[ArxivPaper], on_outcome: Optional[Callable[[str, PdfOutcome], None]] = None
+    ) -> Dict[str, Any]:
         """Download and parse PDFs concurrently.
 
         Downloads run concurrently (up to max_concurrent_downloads); each parse starts
         as soon as its download completes (up to max_concurrent_parsing at once).
+
+        :param on_outcome: Called with (arxiv_id, ParsedPaper or Exception) as soon as
+            each paper finishes, so callers can persist results incrementally
 
         :returns: {"downloaded": int, "parsed": int,
                    "parsed_papers": {arxiv_id: ParsedPaper},
@@ -351,10 +359,16 @@ class MetadataFetcher:
             f"Processing {len(papers)} PDFs ({self.max_concurrent_downloads} concurrent downloads, "
             f"{self.max_concurrent_parsing} concurrent parses)"
         )
-        outcomes: List[PdfOutcome] = await asyncio.gather(
-            *[self._download_and_parse(paper, download_semaphore, parse_semaphore, downloaded) for paper in papers],
-            return_exceptions=True,
-        )
+        async def run(paper: ArxivPaper) -> PdfOutcome:
+            try:
+                outcome: PdfOutcome = await self._download_and_parse(paper, download_semaphore, parse_semaphore, downloaded)
+            except Exception as e:
+                outcome = e
+            if on_outcome:
+                on_outcome(paper.arxiv_id, outcome)
+            return outcome
+
+        outcomes: List[PdfOutcome] = await asyncio.gather(*[run(paper) for paper in papers])
 
         parsed_papers: Dict[str, ParsedPaper] = {}
         failures: Dict[str, Exception] = {}

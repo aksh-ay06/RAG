@@ -1,9 +1,32 @@
 #!/bin/bash
 set -e
 
-# Initialize Airflow database
-echo "Initializing Airflow database..."
-airflow db init
+# Airflow keeps its metadata in its own Postgres database (see compose.yml).
+# Create it on first start; the server's init scripts only run on an empty volume.
+echo "Ensuring the Airflow metadata database exists..."
+python - <<'PY'
+import os
+from urllib.parse import unquote, urlparse
+
+import psycopg2
+
+url = urlparse(os.environ["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"].replace("postgresql+psycopg2://", "postgresql://"))
+name = url.path.lstrip("/")
+conn = psycopg2.connect(
+    host=url.hostname, port=url.port or 5432, user=unquote(url.username), password=unquote(url.password or ""), dbname="postgres"
+)
+conn.autocommit = True  # CREATE DATABASE cannot run inside a transaction
+with conn.cursor() as cur:
+    cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,))
+    if cur.fetchone() is None:
+        cur.execute(f'CREATE DATABASE "{name}"')
+        print(f"Created database {name}")
+conn.close()
+PY
+
+# Create or upgrade the Airflow schema (idempotent)
+echo "Migrating Airflow database..."
+airflow db migrate
 
 # One slot: the daily indexing task and the full rebuild never write the search
 # index at the same time (idempotent, safe to re-run on every start).
