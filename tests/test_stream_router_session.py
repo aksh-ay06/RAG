@@ -30,6 +30,8 @@ from src.routers.ask import stream_router
 from src.schemas.api.ask import AskResponse
 from src.services.rag.service import NO_RESULTS_ANSWER
 
+from tests.factories import with_llm_limits
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -83,7 +85,7 @@ def make_fake_ollama(tokens=("Hello", " world", ".")):
 
     ollama = MagicMock()
     ollama.generate_stream = _stream
-    ollama.generation_options = {}
+    with_llm_limits(ollama)
     return ollama
 
 
@@ -508,7 +510,7 @@ async def test_stream_session_history_is_passed_to_llm(base_payload):
 
     ollama = MagicMock()
     ollama.generate_stream = _stream
-    ollama.generation_options = {}
+    with_llm_limits(ollama)
     cache = make_fake_cache()
     cache.get_session_history.return_value = history
     app = make_app(

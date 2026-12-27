@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Dict, Iterator, List, Optional
+from typing import Collection, Dict, Iterator, List, Optional
 from uuid import UUID
 
 from sqlalchemy import func, or_, select, update
@@ -75,13 +75,15 @@ class PaperRepository:
         stmt = select(Paper).where(Paper.pdf_processed.is_(False)).order_by(Paper.published_date.desc()).limit(limit).offset(offset)
         return list(self.session.scalars(stmt))
 
-    def get_pdf_backlog(self, limit: int, max_attempts: int) -> List[Paper]:
+    def get_pdf_backlog(self, limit: int, max_attempts: int, exclude: Collection[UUID] = ()) -> List[Paper]:
         """Papers whose PDF still needs processing, newest first.
 
         Excludes permanent failures and papers that have failed ``max_attempts``
         times, so unfixable PDFs stop consuming the per-run PDF budget.
         """
         stmt = select(Paper).where(*_pdf_backlog_filter(max_attempts)).order_by(Paper.published_date.desc()).limit(limit)
+        if exclude:
+            stmt = stmt.where(Paper.id.not_in(exclude))
         return list(self.session.scalars(stmt))
 
     def count_pdf_backlog(self, max_attempts: int) -> int:

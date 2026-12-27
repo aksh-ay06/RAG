@@ -10,15 +10,15 @@ from .common import get_cached_services
 logger = logging.getLogger(__name__)
 
 
-# A PDF backlog that needs more runs than this to drain is growing faster than
-# it is processed: raise ARXIV__MAX_PDFS_PER_RUN (or parsing capacity).
-BACKLOG_WARNING_RUNS = 5
+# The hourly arxiv_pdf_backlog DAG should clear any backlog within this many runs (two
+# days). A larger one means it is paused, failing, or slower than papers arrive.
+BACKLOG_WARNING_RUNS = 48
 
 
 def backlog_report(repo: PaperRepository, arxiv_settings) -> dict:
-    """Work still queued, for tuning max_pdfs_per_run and max_window_papers."""
+    """Work still queued, and how many hourly backlog runs the PDFs need."""
     pdfs_pending = repo.count_pdf_backlog(arxiv_settings.max_pdf_attempts)
-    per_run = max(arxiv_settings.max_pdfs_per_run, 1)
+    per_run = max(int(arxiv_settings.pdf_backlog_minutes * 60 / arxiv_settings.rate_limit_delay), 1)
     runs_to_drain = -(-pdfs_pending // per_run)  # ceiling division
     report = {
         "pdfs_pending": pdfs_pending,
@@ -28,8 +28,8 @@ def backlog_report(repo: PaperRepository, arxiv_settings) -> dict:
     }
     if runs_to_drain > BACKLOG_WARNING_RUNS:
         logger.warning(
-            f"PDF backlog of {pdfs_pending} needs {runs_to_drain} runs at {per_run} per run; "
-            f"consider raising ARXIV__MAX_PDFS_PER_RUN"
+            f"PDF backlog of {pdfs_pending} needs {runs_to_drain} hourly runs at {per_run} per run; "
+            f"check that the arxiv_pdf_backlog DAG is running"
         )
     return report
 

@@ -42,6 +42,10 @@ setup_task = PythonOperator(
 fetch_task = PythonOperator(
     task_id="fetch_daily_papers",
     python_callable=fetch_daily_papers,
+    # Single slot shared with arxiv_pdf_backlog: arXiv's rate limit is kept per process,
+    # so only one may talk to it at a time. The daily run goes first when both wait.
+    pool="arxiv_requests",
+    priority_weight=10,
     dag=dag,
 )
 

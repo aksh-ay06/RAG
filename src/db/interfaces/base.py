@@ -6,8 +6,8 @@ from sqlalchemy.orm import Session
 
 class BaseDatabase(ABC):
     @abstractmethod
-    def startup(self) -> None:
-        """Initialize the database connection."""
+    def startup(self, connect: bool = True) -> None:
+        """Initialize the database connection. ``connect=False`` only prepares it."""
 
     @abstractmethod
     def teardown(self) -> None:

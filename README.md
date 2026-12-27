@@ -2,7 +2,7 @@
 
 Question answering over arXiv cs.AI papers. A daily pipeline ingests new papers and their PDFs, and a FastAPI service answers questions about them using hybrid search and a local LLM, including follow-up questions. It doesn't need an OpenAI key.
 
-Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 281 tests.
+Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 327 tests.
 
 ## Why
 
@@ -38,13 +38,15 @@ Search combines BM25 and k-NN with reciprocal rank fusion, so it finds both exac
 
 Papers are indexed in batches of 50, with one embedding call and one bulk write per batch. A paper whose PDF is not parsed yet is searchable by title and abstract, and its full text replaces that later.
 
+Each weekday run parses the 50 newest papers with Docling. Everything else goes to the hourly `arxiv_pdf_backlog` DAG, which reads the text stored in the PDF (0.1 to 0.3 seconds per paper) and finds sections by their numbered headings. Tables and formulas come out rougher than with Docling. arXiv's limit of one request every 3 seconds makes that about 1,000 papers an hour. Papers over Docling's 30-page limit are read the same way.
+
 Indexing can be rerun safely. Chunks have deterministic IDs (`arxiv_id:chunk_index`), and old chunks are deleted only after the new ones are written, so a retry never duplicates a paper and a failure never removes one from search. Changes are tracked with a row version counter instead of timestamps, since two writes in the same clock tick, or a clock going backwards, could hide an update.
 
 Each run re-scans the last few days, because arXiv sometimes publishes late submissions a day later, and a second query picks up revisions of older papers. Each paper is written in its own transaction, and PDF failures are split into permanent ones (such as going over the page limit) and ones worth retrying.
 
 A full rebuild creates a new index next to the live one and then swaps an alias, and papers that change during the rebuild are queued again. An Airflow pool with one slot makes sure only one job writes to the index at a time. The schema is managed with Alembic, which runs before the other services start and takes a Postgres advisory lock.
 
-If search or the LLM is down, the API returns `503` instead of an empty answer. Redis has short timeouts and a circuit breaker, search falls back to BM25 when there is no Jina key, and a Langfuse failure doesn't affect requests. The answer cache is invalidated when the corpus changes, and sessions are kept in a separate Redis instance that doesn't evict.
+If search or the LLM is down, the API returns `503` instead of an empty answer. It starts and answers without PostgreSQL, which only ingestion needs. Redis has short timeouts and a circuit breaker, search falls back to BM25 when there is no Jina key, and a Langfuse failure doesn't affect requests. The answer cache is invalidated when the corpus changes, and sessions are kept in a separate Redis instance that doesn't evict.
 
 ## Access control
 
@@ -63,6 +65,8 @@ python -m src.services.access 2401.00001 --nobody
 
 The chat UI sends no key, so it shows public papers only. The filter protects the API, not OpenSearch itself, so Compose publishes OpenSearch and the other internal services on localhost only.
 
+Langfuse shows every trace to everyone who can log in. For callers with groups, traces therefore hold only timings and sizes: no question, prompt, answer or paper IDs. Requests that can only reach public papers are traced in full.
+
 ## When there is no answer
 
 The response has `"answered": false`, no sources, and a reason:
@@ -74,10 +78,23 @@ The response has `"answered": false`, no sources, and a reason:
 | `model_declined` | The model found no answer in the excerpts | yes |
 | `unsupported_citation` | The model cited a paper it was not shown | yes |
 
+`/health` lists the relevance check. If its model fails to load, answers continue without it and the overall status is `degraded`.
+
+## Load limits
+
+- **Context:** prompts are built to fit `OLLAMA_NUM_CTX` (8,192 tokens, prompt and answer together). Lower-ranked passages and older messages are left out first, and only papers the model was shown are listed as sources. Ollama would otherwise cut the start of the prompt, where the rules are, without an error.
+- **Queue:** one answer is generated at a time (`OLLAMA_MAX_CONCURRENT`) and four requests can wait (`OLLAMA_MAX_WAITING`), for up to two minutes. Any more get a `503` with `Retry-After`.
+- **Models:** callers can only choose from `OLLAMA_ALLOWED_MODELS`.
+
+The queue is per API worker. The image runs one worker; set `WEB_CONCURRENCY` for more.
+
 ## Tests
 
+GitHub runs the tests on every pull request and on every push to `main`.
+
+
 ```bash
-uv run pytest          # 281 tests, no running services needed
+uv run pytest          # 327 tests, no running services needed
 ```
 
 External systems are replaced with fakes: SQLite for Postgres, in-memory versions of OpenSearch's bulk and alias APIs, and `httpx.MockTransport` for arXiv and Ollama. The tests include fault injection (search or LLM down, Redis failing, a cut-off LLM stream, a hung dependency), data checks (repeat indexing, a paper edited during a rebuild, a timestamp collision, migrations on old schemas) and unit tests.
@@ -121,7 +138,7 @@ In the top 3, hybrid search finds more than BM25 (95% interval +1.1 to +8.0 poin
 
 The last row is the weak spot. Those are real questions whose papers were removed from the index, so close matches remain, and neither this check nor a 1B model separates "close" from "answers it". In a sample of 10 of them, the full pipeline refused 3, the model said in its own words that it found nothing in 2, and it gave a wrong answer in 5. The 1B model also errs the other way: shown the right paper for 7 answerable questions, it declined 4.
 
-**Indexing**: 10,000 papers in 24 minutes (6.9 per second), nearly all of it computing embeddings on the CPU.
+**Indexing**: 10,000 papers in 24 minutes (6.9 per second), nearly all of it computing embeddings on the CPU. That was titles and abstracts. For full papers, estimated from four real ones: about 8 hours to download 10,000 and 16 hours to embed them on the CPU.
 
 ## Quick start
 
@@ -147,7 +164,7 @@ uv run python gradio_launcher.py  # chat UI at http://localhost:7861
 
 Upgrading from a version without access control: after migrating, trigger `arxiv_reindex_all` with `recreate_index`. The old index cannot be filtered, so searches fail until then.
 
-To rebuild the index from Postgres, trigger `arxiv_reindex_all` in Airflow (add `recreate_index` if the mapping changed). The daily report shows ingestion and backlog sizes, and warns when the PDF backlog grows past `ARXIV__MAX_PDFS_PER_RUN`.
+To rebuild the index from Postgres, trigger `arxiv_reindex_all` in Airflow (add `recreate_index` if the mapping changed). Turn on `arxiv_pdf_backlog` as well as the daily DAG. The daily report shows backlog sizes, and warns when the PDF backlog needs more than two days to clear.
 
 ## Layout
 
@@ -158,7 +175,7 @@ src/
                   indexing, embeddings, ollama, langfuse
   repositories/   paper persistence (caller owns transactions)
   models/, schemas/, config.py
-airflow/dags/     daily ingestion DAG, manual index-rebuild DAG
+airflow/dags/     daily ingestion, hourly PDF backlog, manual index rebuild
 migrations/       Alembic schema and data migrations
 tests/            unit, integration and fault-injection tests
 evals/            10,000-paper evaluation: accuracy, access control, refusals

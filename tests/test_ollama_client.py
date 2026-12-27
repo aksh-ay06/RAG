@@ -23,6 +23,13 @@ def make_client(monkeypatch, handler) -> OllamaClient:
             ollama_health_timeout=1,
             ollama_temperature=0.2,
             ollama_top_p=0.5,
+            ollama_num_ctx=4096,
+            ollama_max_answer_tokens=512,
+            ollama_model="llama3.2:1b",
+            ollama_allowed_models=[],
+            ollama_max_concurrent=1,
+            ollama_max_waiting=1,
+            ollama_queue_timeout=5,
         )
     )
 
@@ -43,7 +50,7 @@ async def test_rag_service_sends_sampling_parameters_under_options(monkeypatch):
 
     assert answer == "answer"
     assert sent["prompt"] == "THE PROMPT"
-    assert sent["options"] == {"temperature": 0.2, "top_p": 0.5}
+    assert sent["options"] == {"temperature": 0.2, "top_p": 0.5, "num_ctx": 4096, "num_predict": 512}
     assert "temperature" not in sent
 
 

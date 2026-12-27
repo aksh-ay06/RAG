@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import OperationalError
 from src.dependencies import (
     get_cache_client,
     get_database,
@@ -29,6 +30,7 @@ from src.dependencies import (
     get_langfuse_tracer,
     get_ollama_client,
     get_opensearch_client,
+    get_reranker,
     get_settings,
 )
 from src.exceptions import OllamaConnectionError, SearchUnavailableError
@@ -39,6 +41,8 @@ from src.services.cache.client import CacheClient, CircuitBreaker
 from src.services.langfuse.client import LangfuseTracer
 from src.services.langfuse.tracer import RAGTracer
 from src.services.opensearch.client import OpenSearchClient
+
+from tests.factories import with_llm_limits
 
 PAYLOAD = {"query": "What is attention?", "top_k": 1, "use_hybrid": True}
 HIT = {"arxiv_id": "2301.00001", "chunk_text": "Attention is all you need."}
@@ -72,7 +76,7 @@ def fake_opensearch(hits=(HIT,), error: Exception = None):
 
 def fake_ollama(answer="Answer.", error: Exception = None, stream_tokens=("Hi",), stream_completes=True):
     ollama = AsyncMock()
-    ollama.generation_options = {}
+    with_llm_limits(ollama)
     if error:
         ollama.generate.side_effect = error
     else:
@@ -322,7 +326,7 @@ def test_embedding_span_records_failure():
     span = MagicMock()
     langfuse.create_span.return_value = span
 
-    with RAGTracer(langfuse).trace_embedding(None, "q") as outcome:
+    with RAGTracer(langfuse, record_text=True).trace_embedding(None, "q") as outcome:
         outcome.fail(RuntimeError("Jina down"))
 
     output = langfuse.update_span.call_args.kwargs["output"]
@@ -330,11 +334,44 @@ def test_embedding_span_records_failure():
 
 
 # ---------------------------------------------------------------------------
+# PostgreSQL
+# ---------------------------------------------------------------------------
+
+
+def unreachable_database(monkeypatch):
+    from src.db import factory
+
+    url = "postgresql+psycopg2://u:p@127.0.0.1:1/db"
+    settings = SimpleNamespace(
+        postgres_database_url=url, postgres_echo_sql=False, postgres_pool_size=1, postgres_max_overflow=0
+    )
+    monkeypatch.setattr(factory, "get_settings", lambda: settings)
+    return factory.make_database
+
+
+async def test_api_starts_and_reports_health_without_postgres(monkeypatch):
+    database = unreachable_database(monkeypatch)(connect=False)  # as in main.lifespan
+    app = health_app(opensearch_health=lambda: True)
+    app.dependency_overrides[get_database] = lambda: database
+
+    body = await get_health(app)
+
+    assert body["services"]["database"]["status"] == "unhealthy"
+    assert body["services"]["opensearch"]["status"] == "healthy"
+    assert body["status"] == "degraded"
+
+
+def test_ingestion_still_fails_fast_without_postgres(monkeypatch):
+    with pytest.raises(OperationalError):
+        unreachable_database(monkeypatch)()
+
+
+# ---------------------------------------------------------------------------
 # Health
 # ---------------------------------------------------------------------------
 
 
-def health_app(opensearch_health, ollama_health=None, redis_ping=None):
+def health_app(opensearch_health, ollama_health=None, redis_ping=None, reranker=object(), reranker_enabled=True):
     app = FastAPI()
     app.include_router(ping.router, prefix="/api/v1")
     database = MagicMock()
@@ -352,7 +389,10 @@ def health_app(opensearch_health, ollama_health=None, redis_ping=None):
     cache = MagicMock()
     cache.redis.ping = redis_ping or AsyncMock(return_value=True)
 
-    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(app_version="1", environment="test", service_name="rag")
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
+        app_version="1", environment="test", service_name="rag", reranker=SimpleNamespace(enabled=reranker_enabled)
+    )
+    app.dependency_overrides[get_reranker] = lambda: reranker
     app.dependency_overrides[get_database] = lambda: database
     app.dependency_overrides[get_opensearch_client] = lambda: opensearch
     app.dependency_overrides[get_ollama_client] = lambda: ollama
@@ -384,6 +424,21 @@ async def test_redis_outage_does_not_degrade_health():
     body = await get_health(health_app(opensearch_health=lambda: True, redis_ping=AsyncMock(side_effect=ConnectionError("down"))))
 
     assert body["services"]["redis"]["status"] == "unhealthy"
+    assert body["status"] == "ok"
+
+
+async def test_missing_relevance_check_degrades_health():
+    """Answers continue without it, so health is the only place its absence shows."""
+    body = await get_health(health_app(opensearch_health=lambda: True, reranker=None))
+
+    assert body["services"]["relevance_check"]["status"] == "unhealthy"
+    assert body["status"] == "degraded"
+
+
+async def test_relevance_check_turned_off_on_purpose_is_not_a_fault():
+    body = await get_health(health_app(opensearch_health=lambda: True, reranker=None, reranker_enabled=False))
+
+    assert body["services"]["relevance_check"]["status"] == "disabled"
     assert body["status"] == "ok"
 
 

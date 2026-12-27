@@ -31,6 +31,7 @@ airflow db migrate
 # One slot: the daily indexing task and the full rebuild never write the search
 # index at the same time (idempotent, safe to re-run on every start).
 airflow pools set search_index_writer 1 "Serializes writes to the OpenSearch index"
+airflow pools set arxiv_requests 1 "One job at a time talks to arXiv, to respect its rate limit"
 
 # Create the admin user. Set AIRFLOW_ADMIN_PASSWORD in .env; the "admin"
 # fallback is for local development only.

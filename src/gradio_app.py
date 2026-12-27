@@ -9,6 +9,8 @@ logger = logging.getLogger(__name__)
 
 API_BASE_URL = "http://localhost:8000/api/v1"
 DEFAULT_MODEL = "llama3.2:1b"
+# Longest silence to accept: the API's queue timeout plus its generation timeout.
+READ_TIMEOUT_SECONDS = 420.0
 
 
 async def _stream_chat_turn(
@@ -45,7 +47,7 @@ async def _stream_chat_turn(
     new_session_id = session_id
 
     try:
-        async with httpx.AsyncClient(timeout=60.0) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=READ_TIMEOUT_SECONDS)) as client:
             async with client.stream(
                 "POST",
                 f"{API_BASE_URL}/stream",
@@ -53,7 +55,14 @@ async def _stream_chat_turn(
                 headers={"Accept": "text/plain"},
             ) as response:
                 if response.status_code != 200:
-                    history[-1]["content"] = f"Error: API returned status {response.status_code}"
+                    await response.aread()
+                    try:
+                        detail = response.json()["detail"]
+                    except (ValueError, KeyError, TypeError):
+                        detail = None
+                    if not isinstance(detail, str):
+                        detail = f"API returned status {response.status_code}"
+                    history[-1]["content"] = f"Error: {detail}"
                     yield history, new_session_id
                     return
 

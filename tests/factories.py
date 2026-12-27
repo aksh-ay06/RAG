@@ -77,7 +77,7 @@ def make_fetcher(
         ),
     )
 
-    async def process(papers, on_outcome=None):
+    async def process(papers, on_outcome=None, quick=False):
         ok = {p.arxiv_id: parsed(p) for p in papers if p.arxiv_id not in failures}
         failed = {p.arxiv_id: failures[p.arxiv_id] for p in papers if p.arxiv_id in failures}
         if on_outcome:
@@ -92,3 +92,13 @@ def make_fetcher(
 def stored(session: Session) -> Dict[str, Paper]:
     session.expire_all()
     return {p.arxiv_id: p for p in session.query(Paper).all()}
+
+
+def with_llm_limits(ollama):
+    """Give a fake Ollama client the real one's limits: room for any prompt, never busy."""
+    ollama.generation_options = {}
+    ollama.prompt_token_budget = 100_000
+    ollama.default_model = "llama3.2:1b"
+    ollama.allowed_models = ["llama3.2:1b"]
+    ollama.ensure_capacity = lambda: None
+    return ollama

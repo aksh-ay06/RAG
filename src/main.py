@@ -47,7 +47,9 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     app.state.settings = settings
 
-    app.state.database = make_database()
+    # Only the health check uses it: answers come from OpenSearch, so a PostgreSQL outage
+    # must not keep the API from starting.
+    app.state.database = make_database(connect=False)
     app.state.opensearch_client = make_opensearch_client()
     _prepare_search_index(app.state.opensearch_client)
 

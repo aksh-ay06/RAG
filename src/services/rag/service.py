@@ -7,7 +7,8 @@ their response format (one JSON response vs. server-sent events).
 import asyncio
 import logging
 import re
-from dataclasses import dataclass
+from contextlib import aclosing
+from dataclasses import dataclass, replace
 from typing import AsyncIterator, Dict, List, Optional, Tuple
 
 from src.auth import ANONYMOUS, Principal
@@ -62,6 +63,14 @@ class Retrieval:
     sources: List[str]
     search_mode: str  # the mode actually used: "hybrid", or "bm25" if embeddings were unavailable
     no_answer_reason: Optional[str] = None  # set when chunks is empty
+
+
+def _arxiv_ids(chunks: List[Dict[str, str]]) -> List[str]:
+    return [chunk["arxiv_id"] for chunk in chunks if chunk["arxiv_id"]]
+
+
+def _sources(chunks: List[Dict[str, str]]) -> List[str]:
+    return list(dict.fromkeys(pdf_url(arxiv_id) for arxiv_id in _arxiv_ids(chunks)))  # dedupe, keep rank order
 
 
 class RAGService:
@@ -136,12 +145,12 @@ class RAGService:
                     hits, reason = [], LOW_RELEVANCE
             hits = hits[: request.top_k]
             chunks = [{"arxiv_id": hit.get("arxiv_id", ""), "chunk_text": hit.get("chunk_text", hit.get("abstract", ""))} for hit in hits]
-            arxiv_ids = [chunk["arxiv_id"] for chunk in chunks if chunk["arxiv_id"]]
+            arxiv_ids = _arxiv_ids(chunks)
             self.tracer.end_search(search_span, chunks, arxiv_ids, results.get("total", 0))
 
         return Retrieval(
             chunks=chunks,
-            sources=list(dict.fromkeys(pdf_url(arxiv_id) for arxiv_id in arxiv_ids)),  # dedupe, keep rank order
+            sources=_sources(chunks),
             search_mode="hybrid" if query_embedding is not None else "bm25",
             no_answer_reason=reason,
         )
@@ -157,11 +166,22 @@ class RAGService:
                 outcome.fail(e)
                 return None
 
-    def build_prompt(self, request: AskRequest, chunks: List[Dict[str, str]], history: List[dict], trace=None) -> str:
+    def build_prompt(
+        self, request: AskRequest, retrieval: Retrieval, history: List[dict], trace=None
+    ) -> Tuple[str, Retrieval]:
+        """The prompt, and the retrieval reduced to the chunks that fit in it, so that only
+        papers the model was shown are listed as sources."""
+        builder = get_prompt_builder()
+        chunks, kept_history = builder.fit(request.query, retrieval.chunks, history, self.llm.prompt_token_budget)
+        if len(chunks) < len(retrieval.chunks) or len(kept_history) < len(history or []):
+            logger.info(
+                f"Prompt limited to {len(chunks)} of {len(retrieval.chunks)} chunks and "
+                f"{len(kept_history)} of {len(history or [])} history messages"
+            )
         with self.tracer.trace_prompt_construction(trace, chunks) as prompt_span:
-            prompt = get_prompt_builder().create_rag_prompt(request.query, chunks, history or None)
+            prompt = builder.create_rag_prompt(request.query, chunks, kept_history or None)
             self.tracer.end_prompt(prompt_span, prompt)
-        return prompt
+        return prompt, replace(retrieval, chunks=chunks, sources=_sources(chunks))
 
     async def generate(self, request: AskRequest, prompt: str, trace=None) -> str:
         """Generate an answer from exactly ``prompt`` (the prompt that was traced)."""
@@ -181,13 +201,16 @@ class RAGService:
         with self.tracer.trace_generation(trace, request.model, prompt) as gen_span:
             answer = ""
             completed = False
-            async for chunk in self.llm.generate_stream(model=request.model, prompt=prompt, options=self.llm.generation_options):
-                if chunk.get("response"):
-                    answer += chunk["response"]
-                    yield chunk["response"]
-                if chunk.get("done"):
-                    completed = True
-                    break
+            stream = self.llm.generate_stream(model=request.model, prompt=prompt, options=self.llm.generation_options)
+            # Closed explicitly so a client that disconnects frees its turn at once.
+            async with aclosing(stream):
+                async for chunk in stream:
+                    if chunk.get("response"):
+                        answer += chunk["response"]
+                        yield chunk["response"]
+                    if chunk.get("done"):
+                        completed = True
+                        break
             if not completed:
                 raise OllamaException("Ollama stream ended before completion")
             self.tracer.end_generation(gen_span, answer, request.model)

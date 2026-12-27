@@ -22,12 +22,12 @@ class PostgreSQLDatabase(BaseDatabase):
         self.engine: Optional[Engine] = None
         self.session_factory: Optional[sessionmaker] = None
 
-    def startup(self) -> None:
+    def startup(self, connect: bool = True) -> None:
         """Initialize the database connection."""
         try:
             # Log connection attempt
             logger.info(
-                f"Attempting to connect to PostgreSQL at: {self.config.database_url.split('@')[1] if '@' in self.config.database_url else 'localhost'}"
+                f"Using PostgreSQL at: {self.config.database_url.split('@')[1] if '@' in self.config.database_url else 'localhost'}"
             )
 
             self.engine = create_engine(
@@ -39,6 +39,9 @@ class PostgreSQLDatabase(BaseDatabase):
             )
 
             self.session_factory = sessionmaker(bind=self.engine, expire_on_commit=False)
+
+            if not connect:
+                return
 
             # Test the connection
             assert self.engine is not None

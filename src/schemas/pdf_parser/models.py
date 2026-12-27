@@ -8,6 +8,7 @@ class ParserType(str, Enum):
 
     DOCLING = "docling"
     GROBID = "grobid"  # For future use
+    QUICK = "quick"  # text layer only, see services/pdf_parser/quick.py
 
 
 class PaperSection(BaseModel):

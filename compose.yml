@@ -5,9 +5,8 @@ services:
     container_name: rag-api
     ports:
       - "8000:8000"
+    # Not on postgres or migrate: the API runs without the database.
     depends_on:
-      migrate:
-        condition: service_completed_successfully
       opensearch:
         condition: service_healthy
       redis:
@@ -31,10 +30,15 @@ services:
       - LANGFUSE__HOST=http://langfuse:3000
       - REDIS__HOST=redis
       - REDIS__STATE_HOST=redis-state
+      - HF_HOME=/models
+    volumes:
+      # Relevance-check model (and local embeddings): kept, so a restart does not depend
+      # on downloading it again.
+      - hf_models:/models
     networks:
       - rag-network
 
-  # One-shot schema migration. The API and Airflow start only after it succeeds,
+  # One-shot schema migration. Airflow starts only after it succeeds,
   # so exactly one process ever runs DDL (see migrations/env.py).
   migrate:
     build: .
@@ -192,6 +196,9 @@ services:
     container_name: rag-ollama
     ports:
       - "127.0.0.1:11434:11434"
+    environment:
+      # Same limit as the API's queue. Ollama reserves a full context per parallel answer.
+      - OLLAMA_NUM_PARALLEL=${OLLAMA_MAX_CONCURRENT:-1}
     volumes:
       - ollama_data:/root/.ollama
     healthcheck:
@@ -302,6 +309,7 @@ volumes:
   clickhouse_data:
   redis_data:
   redis_state_data:
+  hf_models:
 
 networks:
   rag-network:

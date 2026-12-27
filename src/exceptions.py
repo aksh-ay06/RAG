@@ -101,6 +101,10 @@ class OllamaTimeoutError(OllamaException):
     """Exception raised when Ollama service times out."""
 
 
+class LLMBusyError(OllamaException):
+    """Too many answers are already being generated or waiting for a turn."""
+
+
 # General application exceptions
 class ConfigurationError(Exception):
     """Exception raised when configuration is invalid."""
