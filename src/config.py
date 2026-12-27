@@ -272,6 +272,17 @@ class Settings(BaseConfigSettings):
     ollama_health_timeout: float = 5.0  # Health checks must answer well within the probe timeout
     ollama_temperature: float = 0.7
     ollama_top_p: float = 0.9
+    # Tokens the model can hold: prompt plus answer. Ollama silently cuts the start of a
+    # longer prompt, which is where the instructions are, so prompts are built to fit.
+    ollama_num_ctx: int = Field(8192, ge=2048)
+    ollama_max_answer_tokens: int = Field(512, ge=64)  # the prompt asks for at most 200 words
+    # Models callers may request, besides ollama_model (the default).
+    ollama_allowed_models: List[str] = ["llama3.2:1b", "llama3.2:3b", "llama3.1:8b", "qwen2.5:7b"]
+    # Answers generated at once, and requests allowed to wait for a turn; any more get a 503
+    # at once. Counted per API worker process. On a CPU, parallel answers only slow each other.
+    ollama_max_concurrent: int = Field(1, ge=1)
+    ollama_max_waiting: int = Field(4, ge=0)
+    ollama_queue_timeout: float = Field(120.0, gt=0)  # seconds a request may wait for its turn
 
     # Jina AI embeddings configuration
     jina_api_key: str = ""
@@ -287,6 +298,12 @@ class Settings(BaseConfigSettings):
     embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
     reranker: RerankerSettings = Field(default_factory=RerankerSettings)
     auth: AuthSettings = Field(default_factory=AuthSettings)
+
+    @model_validator(mode="after")
+    def leave_room_for_the_prompt(self) -> "Settings":
+        if self.ollama_max_answer_tokens > self.ollama_num_ctx // 2:
+            raise ValueError("OLLAMA_MAX_ANSWER_TOKENS must be at most half of OLLAMA_NUM_CTX")
+        return self
 
     @field_validator("postgres_database_url")
     @classmethod

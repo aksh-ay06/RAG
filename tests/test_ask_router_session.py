@@ -20,6 +20,8 @@ from src.dependencies import (
 )
 from src.routers.ask import ask_router
 
+from tests.factories import with_llm_limits
+
 # ---------------------------------------------------------------------------
 # Minimal app fixture
 # ---------------------------------------------------------------------------
@@ -87,7 +89,7 @@ def make_fake_embeddings():
 def make_fake_ollama(answer="This is the generated answer."):
     ollama = AsyncMock()
     ollama.generate.return_value = {"response": answer}
-    ollama.generation_options = {}
+    with_llm_limits(ollama)
     return ollama
 
 

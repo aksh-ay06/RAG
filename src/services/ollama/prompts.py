@@ -1,9 +1,35 @@
+import math
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # What the system prompt tells the model to say when the excerpts hold no answer.
 NO_ANSWER_MARKER = "NO_ANSWER"
+
+# History may use this share of the space left for it and the excerpts.
+HISTORY_SHARE = 0.25
+
+
+def estimate_tokens(text: str) -> int:
+    """An upper estimate, since Ollama has no endpoint to count tokens.
+
+    English prose is above 4 characters per token, but formulas and tables are denser, and
+    other scripts can need more than one token per character.
+    """
+    ascii_chars = sum(char.isascii() for char in text)
+    return math.ceil(ascii_chars / 3) + 2 * (len(text) - ascii_chars)
+
+
+def cut_to_tokens(text: str, max_tokens: int) -> str:
+    """The longest start of ``text`` that fits."""
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_tokens(text[:middle]) <= max_tokens:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
 
 
 class RAGPromptBuilder:
@@ -29,6 +55,38 @@ class RAGPromptBuilder:
                 "paper excerpts."
             )
         return prompt_file.read_text().strip()
+
+    def fit(
+        self, query: str, chunks: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]], max_tokens: int
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, str]]]:
+        """The chunks and history that fit in a prompt of ``max_tokens``.
+
+        Keeps the newest history and the best-ranked chunks, whole. Only the best chunk is
+        ever cut, when it is too long by itself.
+        """
+        available = max_tokens - estimate_tokens(self.create_rag_prompt(query, [], None))
+
+        kept_history: List[Dict[str, str]] = []
+        history_budget = int(available * HISTORY_SHARE)
+        for message in reversed(history or []):
+            history_budget -= estimate_tokens(message["content"]) + 10  # role label and heading
+            if history_budget < 0:
+                break
+            kept_history.insert(0, message)
+        available = max_tokens - estimate_tokens(self.create_rag_prompt(query, [], kept_history))
+
+        kept_chunks: List[Dict[str, Any]] = []
+        for chunk in chunks:
+            text = chunk.get("chunk_text", chunk.get("content", ""))
+            room = available - estimate_tokens(chunk.get("arxiv_id", "")) - 10  # citation line
+            if estimate_tokens(text) > room:
+                if kept_chunks:
+                    break
+                text = cut_to_tokens(text, max(room, 0))
+                chunk = {**chunk, "chunk_text": text}
+            kept_chunks.append(chunk)
+            available = room - estimate_tokens(text)
+        return kept_chunks, kept_history
 
     def create_rag_prompt(
         self, query: str, chunks: List[Dict[str, Any]], history: Optional[List[Dict[str, str]]] = None

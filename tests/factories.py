@@ -92,3 +92,13 @@ def make_fetcher(
 def stored(session: Session) -> Dict[str, Paper]:
     session.expire_all()
     return {p.arxiv_id: p for p in session.query(Paper).all()}
+
+
+def with_llm_limits(ollama):
+    """Give a fake Ollama client the real one's limits: room for any prompt, never busy."""
+    ollama.generation_options = {}
+    ollama.prompt_token_budget = 100_000
+    ollama.default_model = "llama3.2:1b"
+    ollama.allowed_models = ["llama3.2:1b"]
+    ollama.ensure_capacity = lambda: None
+    return ollama

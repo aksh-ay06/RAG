@@ -4,13 +4,13 @@ import json
 import logging
 import time
 import uuid
-from contextlib import ExitStack
+from contextlib import ExitStack, aclosing
 from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from src.dependencies import CacheDep, EmbeddingsDep, LangfuseDep, OllamaDep, OpenSearchDep, PrincipalDep, RerankerDep
-from src.exceptions import OllamaConnectionError, OllamaTimeoutError, SearchUnavailableError
+from src.exceptions import LLMBusyError, OllamaConnectionError, OllamaTimeoutError, SearchUnavailableError
 from src.schemas.api.ask import AskRequest, AskResponse
 from src.services.langfuse.tracer import RAGTracer
 from src.services.ollama.prompts import NO_ANSWER_MARKER
@@ -30,7 +30,9 @@ UNAVAILABLE_ERRORS = {
     SearchUnavailableError: "Search is temporarily unavailable. Please try again shortly.",
     OllamaConnectionError: "The language model is temporarily unavailable. Please try again shortly.",
     OllamaTimeoutError: "The language model timed out. Please try again shortly.",
+    LLMBusyError: "Too many questions are being answered right now. Please try again shortly.",
 }
+RETRY_AFTER_SECONDS = 30
 
 
 def _unavailable_message(error: Exception) -> Optional[str]:
@@ -44,7 +46,8 @@ def _http_error(error: Exception) -> HTTPException:
     message = _unavailable_message(error)
     if message:
         logger.warning(f"Dependency unavailable: {type(error).__name__}: {error}")
-        return HTTPException(status_code=503, detail=message)
+        headers = {"Retry-After": str(RETRY_AFTER_SECONDS)} if isinstance(error, LLMBusyError) else None
+        return HTTPException(status_code=503, detail=message, headers=headers)
     logger.exception("Error processing request")
     return HTTPException(status_code=500, detail="An error occurred processing your request")
 
@@ -59,6 +62,17 @@ def _make_service(opensearch, embeddings, ollama, langfuse, cache, reranker, pri
         reranker=reranker,
         principal=principal,
     )
+
+
+def _with_model(request: AskRequest, ollama) -> AskRequest:
+    """The request with its model filled in, refusing models that are not allowed.
+
+    Otherwise a caller could load any installed model, however large.
+    """
+    model = request.model or ollama.default_model
+    if model not in ollama.allowed_models:
+        raise HTTPException(status_code=400, detail=f"Model not allowed. Choose one of: {', '.join(ollama.allowed_models)}")
+    return request.model_copy(update={"model": model})
 
 
 def _start_session(request: AskRequest) -> tuple[str, bool]:
@@ -105,6 +119,7 @@ async def ask_question(
     service = _make_service(
         opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client, reranker, principal
     )
+    request = _with_model(request, ollama_client)
     session_id, has_session = _start_session(request)
     started = time.monotonic()
 
@@ -120,7 +135,7 @@ async def ask_question(
                 service.tracer.end_request(trace, response.answer, time.monotonic() - started)
                 return response
 
-            prompt = service.build_prompt(request, retrieval.chunks, history, trace)
+            prompt, retrieval = service.build_prompt(request, retrieval, history, trace)
             answer = await service.generate(request, prompt, trace)
             reason = refusal_reason(answer, prompt)
             if reason:
@@ -168,23 +183,24 @@ async def _stream_events(service, request, session_id, has_session, history, cac
         yield _no_answer_event(_no_answer(request, retrieval, session_id, retrieval.no_answer_reason))
         return
 
-    yield _sse({"sources": retrieval.sources, "chunks_used": len(retrieval.chunks), "search_mode": retrieval.search_mode, "session_id": session_id})
-
     try:
-        prompt = service.build_prompt(request, retrieval.chunks, history, trace)
+        prompt, retrieval = service.build_prompt(request, retrieval, history, trace)
+        yield _sse({"sources": retrieval.sources, "chunks_used": len(retrieval.chunks), "search_mode": retrieval.search_mode, "session_id": session_id})
+
         answer = ""
         sent = 0
-        async for token in service.generate_stream(request, prompt, trace):
-            answer += token
-            # Hold the first characters back until they cannot be the start of NO_ANSWER,
-            # so a plain refusal never shows the marker. If the model declines later, the
-            # final event replaces what was streamed.
-            if answer.strip().replace(" ", "_").startswith(NO_ANSWER_MARKER) or NO_ANSWER_MARKER.startswith(
-                answer.strip().replace(" ", "_")
-            ):
-                continue
-            yield _sse({"chunk": answer[sent:]})
-            sent = len(answer)
+        async with aclosing(service.generate_stream(request, prompt, trace)) as tokens:
+            async for token in tokens:
+                answer += token
+                # Hold the first characters back until they cannot be the start of NO_ANSWER,
+                # so a plain refusal never shows the marker. If the model declines later, the
+                # final event replaces what was streamed.
+                if answer.strip().replace(" ", "_").startswith(NO_ANSWER_MARKER) or NO_ANSWER_MARKER.startswith(
+                    answer.strip().replace(" ", "_")
+                ):
+                    continue
+                yield _sse({"chunk": answer[sent:]})
+                sent = len(answer)
 
         reason = refusal_reason(answer, prompt)
         if reason:
@@ -225,6 +241,7 @@ async def ask_question_stream(
     service = _make_service(
         opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client, reranker, principal
     )
+    request = _with_model(request, ollama_client)
     session_id, has_session = _start_session(request)
     started = time.monotonic()
 
@@ -235,13 +252,17 @@ async def ask_question_stream(
     try:
         history, cached = await service.load_context(request, session_id, has_session)
         retrieval = None if cached else await service.retrieve(request, trace, history)
+        if retrieval and retrieval.chunks:
+            ollama_client.ensure_capacity()  # while a 503 can still be sent
     except Exception as e:
         trace_scope.__exit__(type(e), e, e.__traceback__)
         raise _http_error(e) from e
 
     async def events() -> AsyncIterator[str]:
         with trace_scope:
-            async for event in _stream_events(service, request, session_id, has_session, history, cached, retrieval, trace, started):
-                yield event
+            stream = _stream_events(service, request, session_id, has_session, history, cached, retrieval, trace, started)
+            async with aclosing(stream):
+                async for event in stream:
+                    yield event
 
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "Connection": "keep-alive"})

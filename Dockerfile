@@ -21,6 +21,9 @@ FROM python:3.12.8-slim AS final
 EXPOSE 8000
 
 ENV PYTHONUNBUFFERED=1
+# Worker processes. Each loads its own reranker and has its own LLM queue, so raise this
+# only together with more memory and a faster model server.
+ENV WEB_CONCURRENCY=1
 ARG VERSION=0.1.0
 ENV APP_VERSION=$VERSION
 
@@ -30,4 +33,4 @@ COPY --from=base /app /app
 
 ENV PATH="/app/.venv/bin:$PATH"
 
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"] 
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"] 

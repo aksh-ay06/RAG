@@ -29,6 +29,7 @@ from src.dependencies import (
     get_langfuse_tracer,
     get_ollama_client,
     get_opensearch_client,
+    get_reranker,
     get_settings,
 )
 from src.exceptions import OllamaConnectionError, SearchUnavailableError
@@ -39,6 +40,8 @@ from src.services.cache.client import CacheClient, CircuitBreaker
 from src.services.langfuse.client import LangfuseTracer
 from src.services.langfuse.tracer import RAGTracer
 from src.services.opensearch.client import OpenSearchClient
+
+from tests.factories import with_llm_limits
 
 PAYLOAD = {"query": "What is attention?", "top_k": 1, "use_hybrid": True}
 HIT = {"arxiv_id": "2301.00001", "chunk_text": "Attention is all you need."}
@@ -72,7 +75,7 @@ def fake_opensearch(hits=(HIT,), error: Exception = None):
 
 def fake_ollama(answer="Answer.", error: Exception = None, stream_tokens=("Hi",), stream_completes=True):
     ollama = AsyncMock()
-    ollama.generation_options = {}
+    with_llm_limits(ollama)
     if error:
         ollama.generate.side_effect = error
     else:
@@ -334,7 +337,7 @@ def test_embedding_span_records_failure():
 # ---------------------------------------------------------------------------
 
 
-def health_app(opensearch_health, ollama_health=None, redis_ping=None):
+def health_app(opensearch_health, ollama_health=None, redis_ping=None, reranker=object(), reranker_enabled=True):
     app = FastAPI()
     app.include_router(ping.router, prefix="/api/v1")
     database = MagicMock()
@@ -352,7 +355,10 @@ def health_app(opensearch_health, ollama_health=None, redis_ping=None):
     cache = MagicMock()
     cache.redis.ping = redis_ping or AsyncMock(return_value=True)
 
-    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(app_version="1", environment="test", service_name="rag")
+    app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
+        app_version="1", environment="test", service_name="rag", reranker=SimpleNamespace(enabled=reranker_enabled)
+    )
+    app.dependency_overrides[get_reranker] = lambda: reranker
     app.dependency_overrides[get_database] = lambda: database
     app.dependency_overrides[get_opensearch_client] = lambda: opensearch
     app.dependency_overrides[get_ollama_client] = lambda: ollama
@@ -384,6 +390,21 @@ async def test_redis_outage_does_not_degrade_health():
     body = await get_health(health_app(opensearch_health=lambda: True, redis_ping=AsyncMock(side_effect=ConnectionError("down"))))
 
     assert body["services"]["redis"]["status"] == "unhealthy"
+    assert body["status"] == "ok"
+
+
+async def test_missing_relevance_check_degrades_health():
+    """Answers continue without it, so health is the only place its absence shows."""
+    body = await get_health(health_app(opensearch_health=lambda: True, reranker=None))
+
+    assert body["services"]["relevance_check"]["status"] == "unhealthy"
+    assert body["status"] == "degraded"
+
+
+async def test_relevance_check_turned_off_on_purpose_is_not_a_fault():
+    body = await get_health(health_app(opensearch_health=lambda: True, reranker=None, reranker_enabled=False))
+
+    assert body["services"]["relevance_check"]["status"] == "disabled"
     assert body["status"] == "ok"
 
 

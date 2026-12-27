@@ -5,7 +5,7 @@ from typing import Awaitable, Callable
 from fastapi import APIRouter
 from sqlalchemy import text
 
-from ..dependencies import CacheDep, DatabaseDep, OllamaDep, OpenSearchDep, SettingsDep
+from ..dependencies import CacheDep, DatabaseDep, OllamaDep, OpenSearchDep, RerankerDep, SettingsDep
 from ..schemas.api.health import HealthResponse, ServiceStatus
 
 logger = logging.getLogger(__name__)
@@ -33,6 +33,7 @@ async def health_check(
     opensearch_client: OpenSearchDep,
     ollama_client: OllamaDep,
     cache_client: CacheDep,
+    reranker: RerankerDep,
 ) -> HealthResponse:
     """Dependency health for monitoring and load balancer probes.
 
@@ -62,6 +63,15 @@ async def health_check(
         health = await ollama_client.health_check()
         return ServiceStatus(status=health["status"], message=health["message"])
 
+    async def relevance_check_status() -> ServiceStatus:
+        if reranker is not None:
+            return ServiceStatus(status="healthy", message="Questions the papers do not cover are declined")
+        if not settings.reranker.enabled:
+            return ServiceStatus(status="disabled", message="Turned off by RERANKER__ENABLED")
+        return ServiceStatus(
+            status="unhealthy", message="Model failed to load: questions the papers do not cover may get invented answers"
+        )
+
     def redis_status(connection):
         async def check() -> ServiceStatus:
             await connection.ping()
@@ -76,6 +86,7 @@ async def health_check(
         "database": database_status,
         "opensearch": opensearch_status,
         "ollama": ollama_status,
+        "relevance_check": relevance_check_status,
         "redis": redis_status(cache_client.redis) if cache_client is not None else cache_not_configured,
     }
     if cache_client is not None and getattr(cache_client, "separate_state_instance", False) is True:
@@ -84,7 +95,10 @@ async def health_check(
     services = dict(zip(checks, results))
 
     # Redis is optional, so neither instance degrades overall status.
-    required_healthy = all(services[name].status == "healthy" for name in ("database", "opensearch", "ollama"))
+    required_healthy = (
+        all(services[name].status == "healthy" for name in ("database", "opensearch", "ollama"))
+        and services["relevance_check"].status != "unhealthy"
+    )
     return HealthResponse(
         status="ok" if required_healthy else "degraded",
         version=settings.app_version,
