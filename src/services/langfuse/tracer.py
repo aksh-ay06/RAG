@@ -6,31 +6,49 @@ from typing import Any, Dict, List, Optional
 
 from .client import LangfuseTracer
 
+NOT_RECORDED = "[not recorded: the caller can read restricted papers]"
+
 
 class EmbeddingOutcome:
     """Result of a traced embedding call (success unless ``fail`` is called)."""
 
-    def __init__(self):
+    def __init__(self, record_text: bool = False):
+        self.record_text = record_text
         self.error: Optional[str] = None
 
     def fail(self, error: Exception) -> None:
-        self.error = str(error)
+        # The message could quote the question.
+        self.error = f"{type(error).__name__}: {error}" if self.record_text else type(error).__name__
 
     def as_dict(self) -> Dict[str, Any]:
         return {"success": self.error is None, **({"error": self.error} if self.error else {})}
 
 
 class RAGTracer:
-    """Clean, purpose-built tracer for RAG operations."""
+    """Clean, purpose-built tracer for RAG operations.
 
-    def __init__(self, tracer: LangfuseTracer):
+    Everyone with a Langfuse login can read every trace, so text goes in only when
+    ``record_text`` is set. Otherwise traces hold timings, sizes and counts: no questions,
+    prompts, answers or paper IDs, since any of them can repeat or reveal a restricted paper.
+    """
+
+    def __init__(self, tracer: LangfuseTracer, record_text: bool = False):
         self.tracer = tracer
+        self.record_text = record_text
+
+    def _text(self, **texts: str) -> Dict[str, Any]:
+        """Each text's length, and the text itself if it may be recorded."""
+        lengths = {f"{name}_length": len(text) for name, text in texts.items()}
+        return {**texts, **lengths} if self.record_text else lengths
 
     @contextmanager
     def trace_request(self, query: str, session_id: str, user_id: str = "api_user"):
         """Main request trace, grouped in Langfuse by the conversation's session ID."""
         with self.tracer.trace_rag_request(
-            query=query, user_id=user_id, session_id=session_id, metadata={"simplified_tracing": True}
+            query=query if self.record_text else NOT_RECORDED,
+            user_id=user_id,
+            session_id=session_id,
+            metadata={"simplified_tracing": True, "text_recorded": self.record_text},
         ) as trace:
             yield trace
 
@@ -42,10 +60,8 @@ class RAGTracer:
         failed, so the span records the failure instead of success.
         """
         start_time = time.monotonic()
-        span = self.tracer.create_span(
-            trace=trace, name="query_embedding", input_data={"query": query, "query_length": len(query)}
-        )
-        outcome = EmbeddingOutcome()
+        span = self.tracer.create_span(trace=trace, name="query_embedding", input_data=self._text(query=query))
+        outcome = EmbeddingOutcome(self.record_text)
         try:
             yield outcome
         finally:
@@ -57,7 +73,7 @@ class RAGTracer:
     @contextmanager
     def trace_search(self, trace, query: str, top_k: int):
         """Search operation with timing."""
-        span = self.tracer.create_span(trace=trace, name="search_retrieval", input_data={"query": query, "top_k": top_k})
+        span = self.tracer.create_span(trace=trace, name="search_retrieval", input_data={**self._text(query=query), "top_k": top_k})
         try:
             yield span
         finally:
@@ -75,7 +91,7 @@ class RAGTracer:
                 "chunks_returned": len(chunks),
                 "unique_papers": len(set(arxiv_ids)),
                 "total_hits": total_hits,
-                "arxiv_ids": list(set(arxiv_ids)),
+                **({"arxiv_ids": list(set(arxiv_ids))} if self.record_text else {}),
             },
         )
 
@@ -94,20 +110,14 @@ class RAGTracer:
         if not span:
             return
 
-        self.tracer.update_span(
-            span=span,
-            output={
-                "prompt_length": len(prompt),
-                # Don't duplicate the full prompt here since it's in llm_generation input
-                "prompt_preview": prompt[:200] + "..." if len(prompt) > 200 else prompt,
-            },
-        )
+        # The prompt itself is in the llm_generation input.
+        self.tracer.update_span(span=span, output={"prompt_length": len(prompt)})
 
     @contextmanager
     def trace_generation(self, trace, model: str, prompt: str):
         """LLM generation with timing."""
         span = self.tracer.create_span(
-            trace=trace, name="llm_generation", input_data={"model": model, "prompt_length": len(prompt), "prompt": prompt}
+            trace=trace, name="llm_generation", input_data={"model": model, **self._text(prompt=prompt)}
         )
         try:
             yield span
@@ -120,7 +130,7 @@ class RAGTracer:
         if not span:
             return
 
-        self.tracer.update_span(span=span, output={"response": response, "response_length": len(response), "model_used": model})
+        self.tracer.update_span(span=span, output={**self._text(response=response), "model_used": model})
 
     def end_request(self, trace, response: str, total_duration: float):
         """End main request trace."""
@@ -129,7 +139,7 @@ class RAGTracer:
 
         try:
             trace.update(
-                output={"answer": response, "total_duration_seconds": round(total_duration, 3), "response_length": len(response)}
+                output={**self._text(answer=response), "total_duration_seconds": round(total_duration, 3)}
             )
         except Exception:
             # Silently fail - don't break the request for tracing issues

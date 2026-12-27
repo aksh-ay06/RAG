@@ -51,6 +51,9 @@ class ArxivSettings(BaseConfigSettings):
     # PDFs downloaded and parsed per run. Metadata for every paper in the window is
     # stored regardless; unparsed papers form a backlog drained newest-first.
     max_pdfs_per_run: int = 50
+    # The hourly arxiv_pdf_backlog DAG reads the rest with the quick parser for up to this
+    # long. The 3-second rate limit is what bounds it: about 1,000 papers per run.
+    pdf_backlog_minutes: float = 50
     # Failed PDF attempts before a paper leaves the backlog (permanent failures,
     # such as PDFs over the page limit, leave it immediately).
     max_pdf_attempts: int = 3
@@ -78,6 +81,9 @@ class PDFParserSettings(BaseConfigSettings):
     max_file_size_mb: int = 20
     do_ocr: bool = False
     do_table_structure: bool = True
+    # The quick parser takes well under a second, so it can take papers Docling cannot.
+    quick_max_pages: int = 200
+    quick_max_file_size_mb: int = 50
 
 
 class ChunkingSettings(BaseConfigSettings):

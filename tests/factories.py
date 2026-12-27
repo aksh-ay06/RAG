@@ -77,7 +77,7 @@ def make_fetcher(
         ),
     )
 
-    async def process(papers, on_outcome=None):
+    async def process(papers, on_outcome=None, quick=False):
         ok = {p.arxiv_id: parsed(p) for p in papers if p.arxiv_id not in failures}
         failed = {p.arxiv_id: failures[p.arxiv_id] for p in papers if p.arxiv_id in failures}
         if on_outcome:

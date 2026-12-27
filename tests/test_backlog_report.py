@@ -15,7 +15,8 @@ from tests.factories import sqlite_session
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "airflow" / "dags"))
 from arxiv_ingestion.reporting import backlog_report  # noqa: E402
 
-ARXIV = SimpleNamespace(max_pdfs_per_run=2, max_pdf_attempts=3)
+# 2 papers per hourly run
+ARXIV = SimpleNamespace(pdf_backlog_minutes=0.1, rate_limit_delay=3, max_pdf_attempts=3)
 
 
 @pytest.fixture
@@ -59,12 +60,12 @@ def test_backlog_count_matches_what_the_backlog_query_returns(session):
     assert repo.count_pdf_backlog(3) == len(repo.get_pdf_backlog(limit=100, max_attempts=3)) == 3
 
 
-def test_warns_when_backlog_outgrows_the_per_run_limit(session, caplog):
-    for i in range(11):
+def test_warns_when_the_backlog_is_not_being_cleared(session, caplog):
+    for i in range(97):
         add(session, f"p{i}")
 
     with caplog.at_level(logging.WARNING):
         report = backlog_report(PaperRepository(session), ARXIV)
 
-    assert report["pdf_runs_to_drain"] == 6
-    assert "consider raising ARXIV__MAX_PDFS_PER_RUN" in caplog.text
+    assert report["pdf_runs_to_drain"] == 49
+    assert "arxiv_pdf_backlog" in caplog.text

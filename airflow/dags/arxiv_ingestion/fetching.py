@@ -36,6 +36,17 @@ async def run_paper_ingestion_pipeline(from_dt: datetime, to_dt: datetime) -> di
         return await metadata_fetcher.ingest_window(from_dt=from_dt, to_dt=to_dt, db_session=session)
 
 
+def drain_pdf_backlog(**context) -> dict:
+    """Read papers whose PDF is still waiting, for up to ARXIV__PDF_BACKLOG_MINUTES."""
+    _, _, database, metadata_fetcher, _ = get_cached_services()
+    max_seconds = metadata_fetcher.settings.arxiv.pdf_backlog_minutes * 60
+
+    with database.get_session() as session:
+        stats = asyncio.run(metadata_fetcher.drain_pdf_backlog(session, max_seconds))
+    logger.info(f"PDF backlog run finished: {stats}")
+    return stats
+
+
 def fetch_daily_papers(**context):
     """Fetch recent arXiv papers and store them in PostgreSQL.
 

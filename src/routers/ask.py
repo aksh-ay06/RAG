@@ -9,6 +9,7 @@ from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
+from src.auth import ANONYMOUS
 from src.dependencies import CacheDep, EmbeddingsDep, LangfuseDep, OllamaDep, OpenSearchDep, PrincipalDep, RerankerDep
 from src.exceptions import LLMBusyError, OllamaConnectionError, OllamaTimeoutError, SearchUnavailableError
 from src.schemas.api.ask import AskRequest, AskResponse
@@ -58,7 +59,8 @@ def _make_service(opensearch, embeddings, ollama, langfuse, cache, reranker, pri
         embeddings=embeddings,
         llm=ollama,
         cache=cache,
-        tracer=RAGTracer(langfuse),
+        # Someone without groups can only reach public text, history and cache included.
+        tracer=RAGTracer(langfuse, record_text=principal.readable_groups == ANONYMOUS.readable_groups),
         reranker=reranker,
         principal=principal,
     )

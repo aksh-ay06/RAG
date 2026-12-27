@@ -4,8 +4,12 @@ from src.db.interfaces.base import BaseDatabase
 from src.db.interfaces.postgresql import PostgreSQLDatabase, PostgreSQLSettings
 
 
-def make_database() -> BaseDatabase:
-    """Connect to PostgreSQL. The schema must already be migrated (``alembic upgrade head``)."""
+def make_database(connect: bool = True) -> BaseDatabase:
+    """PostgreSQL, whose schema must already be migrated (``alembic upgrade head``).
+
+    :param connect: check the connection and schema now, raising if either is missing;
+        False connects on first use, for callers that can run without the database
+    """
     settings = get_settings()
 
     config = PostgreSQLSettings(
@@ -16,5 +20,5 @@ def make_database() -> BaseDatabase:
     )
 
     database = PostgreSQLDatabase(config=config)
-    database.startup()
+    database.startup(connect=connect)
     return database

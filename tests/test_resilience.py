@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy.exc import OperationalError
 from src.dependencies import (
     get_cache_client,
     get_database,
@@ -325,11 +326,44 @@ def test_embedding_span_records_failure():
     span = MagicMock()
     langfuse.create_span.return_value = span
 
-    with RAGTracer(langfuse).trace_embedding(None, "q") as outcome:
+    with RAGTracer(langfuse, record_text=True).trace_embedding(None, "q") as outcome:
         outcome.fail(RuntimeError("Jina down"))
 
     output = langfuse.update_span.call_args.kwargs["output"]
     assert output["success"] is False and "Jina down" in output["error"]
+
+
+# ---------------------------------------------------------------------------
+# PostgreSQL
+# ---------------------------------------------------------------------------
+
+
+def unreachable_database(monkeypatch):
+    from src.db import factory
+
+    url = "postgresql+psycopg2://u:p@127.0.0.1:1/db"
+    settings = SimpleNamespace(
+        postgres_database_url=url, postgres_echo_sql=False, postgres_pool_size=1, postgres_max_overflow=0
+    )
+    monkeypatch.setattr(factory, "get_settings", lambda: settings)
+    return factory.make_database
+
+
+async def test_api_starts_and_reports_health_without_postgres(monkeypatch):
+    database = unreachable_database(monkeypatch)(connect=False)  # as in main.lifespan
+    app = health_app(opensearch_health=lambda: True)
+    app.dependency_overrides[get_database] = lambda: database
+
+    body = await get_health(app)
+
+    assert body["services"]["database"]["status"] == "unhealthy"
+    assert body["services"]["opensearch"]["status"] == "healthy"
+    assert body["status"] == "degraded"
+
+
+def test_ingestion_still_fails_fast_without_postgres(monkeypatch):
+    with pytest.raises(OperationalError):
+        unreachable_database(monkeypatch)()
 
 
 # ---------------------------------------------------------------------------

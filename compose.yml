@@ -5,9 +5,8 @@ services:
     container_name: rag-api
     ports:
       - "8000:8000"
+    # Not on postgres or migrate: the API runs without the database.
     depends_on:
-      migrate:
-        condition: service_completed_successfully
       opensearch:
         condition: service_healthy
       redis:
@@ -39,7 +38,7 @@ services:
     networks:
       - rag-network
 
-  # One-shot schema migration. The API and Airflow start only after it succeeds,
+  # One-shot schema migration. Airflow starts only after it succeeds,
   # so exactly one process ever runs DDL (see migrations/env.py).
   migrate:
     build: .

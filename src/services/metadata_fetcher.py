@@ -8,17 +8,21 @@ from typing import Any, Callable, Dict, List, Optional, Union
 from dateutil import parser as date_parser
 from sqlalchemy.orm import Session
 from src.config import Settings
-from src.exceptions import PDFValidationError, PipelineException
+from src.exceptions import PDFDownloadException, PDFTooLargeError, PDFTooManyPagesError, PDFValidationError, PipelineException
 from src.models.paper import Paper
 from src.repositories.paper import PaperRepository
 from src.schemas.arxiv.paper import ArxivPaper, PaperCreate
 from src.schemas.pdf_parser.models import ArxivMetadata, ParsedPaper
 from src.services.arxiv.client import ArxivClient
 from src.services.pdf_parser.parser import PDFParserService
+from src.services.pdf_parser.quick import QuickPdfParser
 
 logger = logging.getLogger(__name__)
 
 PdfOutcome = Union[ParsedPaper, Exception]
+
+# Papers taken from the backlog at a time by drain_pdf_backlog.
+BACKLOG_BATCH_SIZE = 50
 
 
 def is_permanent_pdf_failure(error: BaseException) -> bool:
@@ -46,6 +50,7 @@ class MetadataFetcher:
         max_concurrent_downloads: int = 5,
         max_concurrent_parsing: int = 3,
         settings: Optional[Settings] = None,
+        quick_parser: Optional[QuickPdfParser] = None,
     ):
         """
         :param arxiv_client: Client for arXiv API operations
@@ -54,6 +59,7 @@ class MetadataFetcher:
         :param max_concurrent_downloads: Maximum concurrent PDF downloads
         :param max_concurrent_parsing: Maximum concurrent PDF parsing operations
         :param settings: Application settings (defaults to loaded settings)
+        :param quick_parser: Text-only parser for the backlog, and for papers over Docling's limits
         """
         from src.config import get_settings
 
@@ -63,6 +69,7 @@ class MetadataFetcher:
         self.max_concurrent_downloads = max_concurrent_downloads
         self.max_concurrent_parsing = max_concurrent_parsing
         self.settings = settings or get_settings()
+        self.quick_parser = quick_parser
 
     # ------------------------------------------------------------------
     # Rolling-window ingestion (Airflow DAG)
@@ -124,6 +131,37 @@ class MetadataFetcher:
             "processing_time": time.monotonic() - started,
         }
 
+    async def drain_pdf_backlog(self, db_session: Session, max_seconds: float, batch_size: int = BACKLOG_BATCH_SIZE) -> Dict[str, Any]:
+        """Read papers from the PDF backlog with the quick parser, newest first, until it
+        is empty or ``max_seconds`` have passed (a started batch is finished).
+
+        Each paper is tried once per call. If no download in a batch succeeds, arXiv is
+        probably down: the run stops, and those failures do not count as attempts, or a
+        few hours of downtime would make papers give up for good.
+        """
+        started = time.monotonic()
+        repo = PaperRepository(db_session)
+        totals = {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0}
+        tried: set = set()
+        arxiv_unavailable = False
+
+        while time.monotonic() - started < max_seconds:
+            rows = repo.get_pdf_backlog(batch_size, self.settings.arxiv.max_pdf_attempts, exclude=tried)
+            if not rows:
+                break
+            tried.update(row.id for row in rows)
+            stats = await self._process_backlog(rows, repo, db_session, quick=True)
+            for key in totals:
+                totals[key] += stats[key]
+            db_session.expunge_all()  # do not keep every full text of the run in memory
+            logger.info(f"PDF backlog: {totals['stored']} of {totals['attempted']} papers stored so far")
+            if not stats["downloaded"]:
+                arxiv_unavailable = True
+                logger.warning("No PDF in this batch could be downloaded; stopping until the next run")
+                break
+
+        return {**totals, "arxiv_unavailable": arxiv_unavailable, "processing_time": time.monotonic() - started}
+
     def _store_window_metadata(
         self, window_papers: List[ArxivPaper], updated_papers: List[ArxivPaper], repo: PaperRepository, session: Session
     ) -> Dict[str, int]:
@@ -173,12 +211,21 @@ class MetadataFetcher:
         row.pdf_failed_permanently = False
         row.pdf_last_error = None
 
-    async def _process_backlog(self, rows: List[Paper], repo: PaperRepository, session: Session) -> Dict[str, Any]:
+    async def _process_backlog(
+        self, rows: List[Paper], repo: PaperRepository, session: Session, quick: bool = False
+    ) -> Dict[str, Any]:
+        """:param quick: use the quick parser, and count download failures only if some download succeeded"""
         if not rows:
             return {"attempted": 0, "downloaded": 0, "parsed": 0, "stored": 0, "errors": []}
 
         rows_by_id = {row.arxiv_id: row for row in rows}
         stored = 0
+        download_failures: List[tuple] = []
+
+        def record_failure(arxiv_id: str, error: Exception) -> None:
+            permanent = is_permanent_pdf_failure(error)
+            row_id = rows_by_id[arxiv_id].id
+            _commit_one(session, lambda: repo.record_pdf_failure(row_id, str(error), permanent), f"record PDF failure for {arxiv_id}")
 
         def persist(arxiv_id: str, outcome: PdfOutcome) -> None:
             """Save one paper's result as soon as it is known. Parsing takes minutes
@@ -189,13 +236,15 @@ class MetadataFetcher:
             if isinstance(outcome, ParsedPaper):
                 if _commit_one(session, lambda: self._apply_parsed_content(row, outcome), f"store PDF content for {arxiv_id}"):
                     stored += 1
+            elif quick and isinstance(outcome, PDFDownloadException):
+                download_failures.append((arxiv_id, outcome))
             else:
-                permanent = is_permanent_pdf_failure(outcome)
-                _commit_one(
-                    session, lambda: repo.record_pdf_failure(row.id, str(outcome), permanent), f"record PDF failure for {arxiv_id}"
-                )
+                record_failure(arxiv_id, outcome)
 
-        results = await self._process_pdfs_batch([self._to_arxiv_paper(row) for row in rows], on_outcome=persist)
+        results = await self._process_pdfs_batch([self._to_arxiv_paper(row) for row in rows], on_outcome=persist, quick=quick)
+        if results["downloaded"]:
+            for arxiv_id, error in download_failures:
+                record_failure(arxiv_id, error)
 
         return {
             "attempted": len(rows),
@@ -337,7 +386,7 @@ class MetadataFetcher:
     # ------------------------------------------------------------------
 
     async def _process_pdfs_batch(
-        self, papers: List[ArxivPaper], on_outcome: Optional[Callable[[str, PdfOutcome], None]] = None
+        self, papers: List[ArxivPaper], on_outcome: Optional[Callable[[str, PdfOutcome], None]] = None, quick: bool = False
     ) -> Dict[str, Any]:
         """Download and parse PDFs concurrently.
 
@@ -346,6 +395,7 @@ class MetadataFetcher:
 
         :param on_outcome: Called with (arxiv_id, ParsedPaper or Exception) as soon as
             each paper finishes, so callers can persist results incrementally
+        :param quick: read only the PDF's text layer instead of using Docling
 
         :returns: {"downloaded": int, "parsed": int,
                    "parsed_papers": {arxiv_id: ParsedPaper},
@@ -361,7 +411,9 @@ class MetadataFetcher:
         )
         async def run(paper: ArxivPaper) -> PdfOutcome:
             try:
-                outcome: PdfOutcome = await self._download_and_parse(paper, download_semaphore, parse_semaphore, downloaded)
+                outcome: PdfOutcome = await self._download_and_parse(
+                    paper, download_semaphore, parse_semaphore, downloaded, quick
+                )
             except Exception as e:
                 outcome = e
             if on_outcome:
@@ -394,6 +446,7 @@ class MetadataFetcher:
         download_semaphore: asyncio.Semaphore,
         parse_semaphore: asyncio.Semaphore,
         downloaded: set,
+        quick: bool = False,
     ) -> ParsedPaper:
         """Download then parse one paper's PDF. Raises on failure."""
         async with download_semaphore:
@@ -404,7 +457,17 @@ class MetadataFetcher:
 
         # Parsing happens outside the download semaphore so other downloads continue.
         async with parse_semaphore:
-            pdf_content = await self.pdf_parser.parse_pdf(pdf_path)
+            if quick:
+                pdf_content = await self.quick_parser.parse_pdf(pdf_path)
+                # Thousands of PDFs would fill the disk; the text is what is needed.
+                pdf_path.unlink(missing_ok=True)
+            else:
+                try:
+                    pdf_content = await self.pdf_parser.parse_pdf(pdf_path)
+                except (PDFTooManyPagesError, PDFTooLargeError):
+                    if not self.quick_parser:
+                        raise
+                    pdf_content = await self.quick_parser.parse_pdf(pdf_path)
 
         metadata = ArxivMetadata(**paper.model_dump(exclude={"version"}))
         return ParsedPaper(arxiv_metadata=metadata, pdf_content=pdf_content)
@@ -488,4 +551,5 @@ def make_metadata_fetcher(
         max_concurrent_downloads=settings.arxiv.max_concurrent_downloads,
         max_concurrent_parsing=settings.arxiv.max_concurrent_parsing,
         settings=settings,
+        quick_parser=QuickPdfParser(settings.pdf_parser.quick_max_pages, settings.pdf_parser.quick_max_file_size_mb),
     )
