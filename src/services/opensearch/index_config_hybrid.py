@@ -17,7 +17,6 @@ def chunks_index_mapping(dimension: int = 1024, space_type: str = "cosinesimil")
             "number_of_shards": 1,
             "number_of_replicas": 0,
             "index.knn": True,
-            "index.knn.space_type": space_type,
             "analysis": {
                 "analyzer": {
                     "standard_analyzer": {"type": "standard", "stopwords": "_english_"},
@@ -46,9 +45,12 @@ def chunks_index_mapping(dimension: int = 1024, space_type: str = "cosinesimil")
                     "method": {
                         "name": "hnsw",  # Hierarchical Navigable Small World
                         "space_type": space_type,
-                        "engine": "nmslib",
+                        # Lucene applies filters while searching the graph. nmslib cannot
+                        # filter at all, so access control would have to drop hits
+                        # afterwards and restricted users would get short results.
+                        "engine": "lucene",
                         "parameters": {
-                            "ef_construction": 512,  # Higher value = better recall, slower indexing
+                            "ef_construction": 128,  # Higher value = better recall, slower indexing
                             "m": 16,  # Number of bi-directional links
                         },
                     },
@@ -65,6 +67,7 @@ def chunks_index_mapping(dimension: int = 1024, space_type: str = "cosinesimil")
                 },
                 "abstract": {"type": "text", "analyzer": "text_analyzer"},
                 "categories": {"type": "keyword"},
+                "allowed_groups": {"type": "keyword"},  # who may read the chunk; see src/auth.py
                 "published_date": {"type": "date"},
                 "section_title": {"type": "keyword"},
                 "embedding_model": {"type": "keyword"},

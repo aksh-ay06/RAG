@@ -1,8 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Dict, List, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).parent.parent
@@ -177,6 +177,84 @@ class RedisSettings(BaseConfigSettings):
     session_max_messages: int = 10  # History kept per session (5 user/assistant turns)
 
 
+class IndexingSettings(BaseConfigSettings):
+    model_config = SettingsConfigDict(
+        env_file=[".env", str(ENV_FILE_PATH)],
+        env_prefix="INDEXING__",
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+    )
+
+    # Papers chunked, embedded and written together. One embedding call and one bulk
+    # request per batch instead of per paper.
+    papers_per_batch: int = 50
+    # Upper bound per scheduled run; the rest stays pending for the next run.
+    max_papers_per_run: int = 10_000
+
+
+
+class EmbeddingSettings(BaseConfigSettings):
+    model_config = SettingsConfigDict(
+        env_file=[".env", str(ENV_FILE_PATH)],
+        env_prefix="EMBEDDING__",
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+    )
+
+    # "jina" calls the Jina API. "local" runs local_model on this machine's CPU: no key
+    # or quota, and it needs OPENSEARCH__VECTOR_DIMENSION=384 for the default model.
+    provider: Literal["jina", "local"] = "jina"
+    local_model: str = "BAAI/bge-small-en-v1.5"
+    # bge models expect this in front of queries (not passages).
+    local_query_prefix: str = "Represent this sentence for searching relevant passages: "
+    local_batch_size: int = 4  # On a CPU, larger batches lose more to padding than they gain
+
+
+
+class RerankerSettings(BaseConfigSettings):
+    model_config = SettingsConfigDict(
+        env_file=[".env", str(ENV_FILE_PATH)],
+        env_prefix="RERANKER__",
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+    )
+
+    # A cross-encoder rescores the search candidates. Its best score also decides
+    # whether the knowledge base can answer at all, which search scores cannot: hybrid
+    # (RRF) scores only encode rank, so the top hit looks equally good for any question.
+    enabled: bool = True
+    model: str = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+    # Chunks rescored per question (at least the number requested). In evals/, 20 took
+    # five times as long as 5 and was no more accurate.
+    candidates: int = 5
+    # Refuse to answer when the best chunk scores below this (raw logit). Chosen in evals/
+    # so that about 5% of answerable questions are wrongly refused. Specific to the model.
+    min_relevance: float = -1.67
+
+
+
+class ApiKeyIdentity(BaseModel):
+    user: str = Field(min_length=1)
+    groups: List[str] = Field(default_factory=list)
+
+
+class AuthSettings(BaseConfigSettings):
+    model_config = SettingsConfigDict(
+        env_file=[".env", str(ENV_FILE_PATH)],
+        env_prefix="AUTH__",
+        extra="ignore",
+        frozen=True,
+        case_sensitive=False,
+    )
+
+    # {"<sha256 of the key>": {"user": "alice", "groups": ["research"]}}
+    api_keys: Dict[str, ApiKeyIdentity] = Field(default_factory=dict)
+
+
+
 class Settings(BaseConfigSettings):
     app_version: str = "0.1.0"
     debug: bool = True
@@ -205,6 +283,10 @@ class Settings(BaseConfigSettings):
     opensearch: OpenSearchSettings = Field(default_factory=OpenSearchSettings)
     langfuse: LangfuseSettings = Field(default_factory=LangfuseSettings)
     redis: RedisSettings = Field(default_factory=RedisSettings)
+    indexing: IndexingSettings = Field(default_factory=IndexingSettings)
+    embedding: EmbeddingSettings = Field(default_factory=EmbeddingSettings)
+    reranker: RerankerSettings = Field(default_factory=RerankerSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
 
     @field_validator("postgres_database_url")
     @classmethod

@@ -9,11 +9,12 @@ from typing import AsyncIterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from src.dependencies import CacheDep, EmbeddingsDep, LangfuseDep, OllamaDep, OpenSearchDep
+from src.dependencies import CacheDep, EmbeddingsDep, LangfuseDep, OllamaDep, OpenSearchDep, PrincipalDep, RerankerDep
 from src.exceptions import OllamaConnectionError, OllamaTimeoutError, SearchUnavailableError
 from src.schemas.api.ask import AskRequest, AskResponse
 from src.services.langfuse.tracer import RAGTracer
-from src.services.rag.service import NO_RESULTS_ANSWER, RAGService, Retrieval
+from src.services.ollama.prompts import NO_ANSWER_MARKER
+from src.services.rag.service import NO_RESULTS_ANSWER, RAGService, Retrieval, refusal_reason
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +49,16 @@ def _http_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="An error occurred processing your request")
 
 
-def _make_service(opensearch, embeddings, ollama, langfuse, cache) -> RAGService:
-    return RAGService(opensearch=opensearch, embeddings=embeddings, llm=ollama, cache=cache, tracer=RAGTracer(langfuse))
+def _make_service(opensearch, embeddings, ollama, langfuse, cache, reranker, principal) -> RAGService:
+    return RAGService(
+        opensearch=opensearch,
+        embeddings=embeddings,
+        llm=ollama,
+        cache=cache,
+        tracer=RAGTracer(langfuse),
+        reranker=reranker,
+        principal=principal,
+    )
 
 
 def _start_session(request: AskRequest) -> tuple[str, bool]:
@@ -67,6 +76,20 @@ def _response(request: AskRequest, answer: str, retrieval: Retrieval, session_id
     )
 
 
+def _no_answer(request: AskRequest, retrieval: Retrieval, session_id: str, reason: Optional[str]) -> AskResponse:
+    """No sources: listing papers next to "no answer" would suggest they support one."""
+    return AskResponse(
+        query=request.query,
+        answer=NO_RESULTS_ANSWER,
+        sources=[],
+        chunks_used=0,
+        search_mode=retrieval.search_mode,
+        session_id=session_id,
+        answered=False,
+        no_answer_reason=reason,
+    )
+
+
 @ask_router.post("/ask", response_model=AskResponse)
 async def ask_question(
     request: AskRequest,
@@ -75,9 +98,13 @@ async def ask_question(
     ollama_client: OllamaDep,
     langfuse_tracer: LangfuseDep,
     cache_client: CacheDep,
+    reranker: RerankerDep,
+    principal: PrincipalDep,
 ) -> AskResponse:
     """Answer a question from the indexed papers."""
-    service = _make_service(opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client)
+    service = _make_service(
+        opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client, reranker, principal
+    )
     session_id, has_session = _start_session(request)
     started = time.monotonic()
 
@@ -87,17 +114,21 @@ async def ask_question(
             if cached:
                 return cached.model_copy(update={"cached": True, "session_id": session_id})
 
-            retrieval = await service.retrieve(request, trace)
+            retrieval = await service.retrieve(request, trace, history)
             if not retrieval.chunks:
-                response = _response(request, NO_RESULTS_ANSWER, retrieval, session_id)
+                response = _no_answer(request, retrieval, session_id, retrieval.no_answer_reason)
                 service.tracer.end_request(trace, response.answer, time.monotonic() - started)
                 return response
 
             prompt = service.build_prompt(request, retrieval.chunks, history, trace)
             answer = await service.generate(request, prompt, trace)
-            response = _response(request, answer, retrieval, session_id)
+            reason = refusal_reason(answer, prompt)
+            if reason:
+                response = _no_answer(request, retrieval, session_id, reason)
+            else:
+                response = _response(request, answer, retrieval, session_id)
 
-            service.tracer.end_request(trace, answer, time.monotonic() - started)
+            service.tracer.end_request(trace, response.answer, time.monotonic() - started)
             await service.persist(request, response, session_id, has_session)
             return response
 
@@ -111,16 +142,30 @@ def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload)}\n\n"
 
 
+def _no_answer_event(response: AskResponse) -> str:
+    fields = {"answer", "sources", "chunks_used", "answered", "no_answer_reason", "session_id"}
+    return _sse({**response.model_dump(include=fields), "done": True})
+
+
 async def _stream_events(service, request, session_id, has_session, history, cached, retrieval, trace, started) -> AsyncIterator[str]:
     if cached:
         yield _sse({"sources": cached.sources, "chunks_used": cached.chunks_used, "search_mode": cached.search_mode, "session_id": session_id})
         for i in range(0, len(cached.answer), CACHED_REPLAY_CHUNK_CHARS):
             yield _sse({"chunk": cached.answer[i : i + CACHED_REPLAY_CHUNK_CHARS]})
-        yield _sse({"answer": cached.answer, "cached": True, "session_id": session_id, "done": True})
+        yield _sse(
+            {
+                "answer": cached.answer,
+                "cached": True,
+                "answered": cached.answered,
+                "no_answer_reason": cached.no_answer_reason,
+                "session_id": session_id,
+                "done": True,
+            }
+        )
         return
 
     if not retrieval.chunks:
-        yield _sse({"answer": "No relevant information found.", "sources": [], "session_id": session_id, "done": True})
+        yield _no_answer_event(_no_answer(request, retrieval, session_id, retrieval.no_answer_reason))
         return
 
     yield _sse({"sources": retrieval.sources, "chunks_used": len(retrieval.chunks), "search_mode": retrieval.search_mode, "session_id": session_id})
@@ -128,15 +173,31 @@ async def _stream_events(service, request, session_id, has_session, history, cac
     try:
         prompt = service.build_prompt(request, retrieval.chunks, history, trace)
         answer = ""
+        sent = 0
         async for token in service.generate_stream(request, prompt, trace):
             answer += token
-            yield _sse({"chunk": token})
+            # Hold the first characters back until they cannot be the start of NO_ANSWER,
+            # so a plain refusal never shows the marker. If the model declines later, the
+            # final event replaces what was streamed.
+            if answer.strip().replace(" ", "_").startswith(NO_ANSWER_MARKER) or NO_ANSWER_MARKER.startswith(
+                answer.strip().replace(" ", "_")
+            ):
+                continue
+            yield _sse({"chunk": answer[sent:]})
+            sent = len(answer)
 
+        reason = refusal_reason(answer, prompt)
+        if reason:
+            response = _no_answer(request, retrieval, session_id, reason)
+            service.tracer.end_request(trace, response.answer, time.monotonic() - started)
+            await service.persist(request, response, session_id, has_session)
+            yield _no_answer_event(response)
+            return
         service.tracer.end_request(trace, answer, time.monotonic() - started)
         # Persist before the final event: once "done" is sent the client may
         # disconnect, which would cancel anything still pending.
         await service.persist(request, _response(request, answer, retrieval, session_id), session_id, has_session)
-        yield _sse({"answer": answer, "session_id": session_id, "done": True})
+        yield _sse({"answer": answer, "answered": True, "session_id": session_id, "done": True})
 
     except Exception as e:
         message = _unavailable_message(e) or "An error occurred processing your request"
@@ -152,6 +213,8 @@ async def ask_question_stream(
     ollama_client: OllamaDep,
     langfuse_tracer: LangfuseDep,
     cache_client: CacheDep,
+    reranker: RerankerDep,
+    principal: PrincipalDep,
 ) -> StreamingResponse:
     """Answer a question as server-sent events: metadata, answer chunks, then a final ``done`` event.
 
@@ -159,7 +222,9 @@ async def ask_question_stream(
     there is a proper HTTP 503. Only failures during generation are reported as an
     ``error`` event, since the 200 status has already been sent by then.
     """
-    service = _make_service(opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client)
+    service = _make_service(
+        opensearch_client, embeddings_service, ollama_client, langfuse_tracer, cache_client, reranker, principal
+    )
     session_id, has_session = _start_session(request)
     started = time.monotonic()
 
@@ -169,7 +234,7 @@ async def ask_question_stream(
     trace = trace_scope.enter_context(service.tracer.trace_request(request.query, session_id))
     try:
         history, cached = await service.load_context(request, session_id, has_session)
-        retrieval = None if cached else await service.retrieve(request, trace)
+        retrieval = None if cached else await service.retrieve(request, trace, history)
     except Exception as e:
         trace_scope.__exit__(type(e), e, e.__traceback__)
         raise _http_error(e) from e

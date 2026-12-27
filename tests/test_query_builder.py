@@ -3,13 +3,13 @@
 from src.services.opensearch.query_builder import QueryBuilder
 
 
-def test_text_query_uses_fuzzy_multi_match_over_chunk_fields():
+def test_text_query_matches_exact_words_over_chunk_fields():
     body = QueryBuilder(query="attention", search_chunks=True).build()
 
     match = body["query"]["bool"]["must"][0]["multi_match"]
     assert match["query"] == "attention"
     assert match["fields"] == ["chunk_text^3", "title^2", "abstract^1"]
-    assert match["fuzziness"] == "AUTO"
+    assert "fuzziness" not in match  # slower and less accurate; see evals/
 
 
 def test_paper_mode_searches_title_abstract_authors():

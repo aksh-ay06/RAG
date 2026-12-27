@@ -70,8 +70,9 @@ async def _stream_chat_turn(
                         yield history, new_session_id
                         return
 
-                    # Metadata event (sources, session_id)
-                    if "sources" in data:
+                    # Metadata event (sources, session_id). The final event can carry
+                    # sources too, when there is no answer, and must still be shown.
+                    if "sources" in data and not data.get("done"):
                         sources = data["sources"]
                         chunks_used = data.get("chunks_used", 0)
                         search_mode = data.get("search_mode", "unknown")
@@ -87,6 +88,8 @@ async def _stream_chat_turn(
                     # Done event
                     if data.get("done"):
                         new_session_id = data.get("session_id", new_session_id)
+                        if data.get("answered") is False:
+                            sources, chunks_used = [], 0  # nothing found supports an answer
                         final = data.get("answer", current_answer)
                         if final != current_answer:
                             current_answer = final

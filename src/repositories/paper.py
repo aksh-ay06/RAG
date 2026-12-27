@@ -195,13 +195,18 @@ class PaperRepository:
         self.session.execute(
             update(Paper).values(indexed_version=None, updated_at=Paper.updated_at).execution_options(synchronize_session="fetch")
         )
+        # Most papers share a few version numbers: one UPDATE per version and 1,000 ids.
+        by_version: Dict[int, List[UUID]] = {}
         for paper_id, version in indexed_versions.items():
-            self.session.execute(
-                update(Paper)
-                .where(Paper.id == paper_id)
-                .values(indexed_version=version, updated_at=Paper.updated_at)
-                .execution_options(synchronize_session="fetch")
-            )
+            by_version.setdefault(version, []).append(paper_id)
+        for version, ids in by_version.items():
+            for start in range(0, len(ids), 1000):
+                self.session.execute(
+                    update(Paper)
+                    .where(Paper.id.in_(ids[start : start + 1000]))
+                    .values(indexed_version=version, updated_at=Paper.updated_at)
+                    .execution_options(synchronize_session="fetch")
+                )
 
     def count_pending_index(self) -> int:
         stmt = select(func.count(Paper.id)).where(or_(Paper.indexed_version.is_(None), Paper.version != Paper.indexed_version))

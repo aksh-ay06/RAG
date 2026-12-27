@@ -31,6 +31,10 @@ class Paper(Base):
     published_date = Column(DateTime(timezone=True), nullable=False)
     pdf_url = Column(String, nullable=False)
 
+    # Groups that may read this paper. "public" means everyone; an empty list, no one.
+    # Changing it bumps ``version``, so the search index is brought up to date.
+    allowed_groups = Column(JSON, nullable=False, default=lambda: ["public"], server_default='["public"]')
+
     # Parsed PDF content (added for comprehensive storage)
     raw_text = Column(Text, nullable=True)
     sections = Column(JSON, nullable=True)

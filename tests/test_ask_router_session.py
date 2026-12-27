@@ -201,7 +201,7 @@ async def test_stateless_request_appends_turn_to_history(base_payload):
     await post_ask(app, base_payload)
 
     cache.append_to_session_history.assert_called_once()
-    _, user_msg, assistant_msg = cache.append_to_session_history.call_args.args
+    _, user_msg, assistant_msg, _ = cache.append_to_session_history.call_args.args
     assert user_msg == base_payload["query"]
     assert assistant_msg == "Generated answer"
 
@@ -241,7 +241,7 @@ async def test_session_request_fetches_history(base_payload):
     payload = {**base_payload, "session_id": "my-session-123"}
     await post_ask(app, payload)
 
-    cache.get_session_history.assert_called_once_with("my-session-123")
+    cache.get_session_history.assert_called_once_with("my-session-123", "")
 
 
 async def test_session_request_skips_exact_match_cache(base_payload):
@@ -290,7 +290,7 @@ async def test_session_request_appends_turn_to_history(base_payload):
     await post_ask(app, payload)
 
     cache.append_to_session_history.assert_called_once()
-    session_id_arg, user_msg, assistant_msg = cache.append_to_session_history.call_args.args
+    session_id_arg, user_msg, assistant_msg, _ = cache.append_to_session_history.call_args.args
     assert session_id_arg == "my-session-123"
     assert user_msg == base_payload["query"]
     assert assistant_msg == "Session answer"

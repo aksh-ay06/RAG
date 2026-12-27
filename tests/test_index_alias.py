@@ -183,6 +183,9 @@ class RecordingIndexer:
         self.embeddings_client = SimpleNamespace(close=AsyncMock())
         self.serving_during_rebuild = set()
 
+    async def index_papers(self, docs):
+        return {doc["arxiv_id"]: await self.index_paper(doc) for doc in docs}
+
     async def index_paper(self, doc):
         self.serving_during_rebuild.update(self.serving_client.physical_indices())
         if self.on_index:

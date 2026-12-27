@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from typing import Any, Dict, List
 
@@ -119,6 +120,60 @@ class HybridIndexingService:
             logger.exception(f"Error indexing paper {arxiv_id}")
             return _paper_stats(errors=1)
 
+    async def index_papers(self, papers: List[Dict]) -> Dict[str, Dict[str, int]]:
+        """Index papers with one embedding call, one bulk write and one cleanup in total.
+
+        If the batch fails, its papers are indexed one at a time instead, so one bad
+        paper cannot hold back the others.
+
+        :returns: Statistics per arxiv_id, as ``index_paper`` returns them. Stale chunks
+            are deleted for the whole batch at once and counted on its first paper.
+        """
+        try:
+            return await self._index_batch(papers)
+        except Exception as e:
+            logger.warning(f"Batch of {len(papers)} papers failed ({type(e).__name__}: {e}); indexing them one at a time")
+            return {paper["arxiv_id"]: await self.index_paper(paper) for paper in papers}
+
+    async def _index_batch(self, papers: List[Dict]) -> Dict[str, Dict[str, int]]:
+        chunked = []
+        for paper in papers:
+            for chunk in self.chunker.chunk_paper(
+                title=paper.get("title", ""),
+                abstract=paper.get("abstract", ""),
+                full_text=paper.get("raw_text", ""),
+                arxiv_id=paper["arxiv_id"],
+                paper_id=str(paper.get("id", "")),
+                sections=paper.get("sections"),
+            ):
+                chunked.append((paper, chunk))
+
+        stats = {paper["arxiv_id"]: _paper_stats() for paper in papers}
+        if not chunked:
+            return stats
+
+        embeddings = await self.embeddings_client.embed_passages(texts=[chunk.text for _, chunk in chunked], batch_size=50)
+        if len(embeddings) != len(chunked):
+            raise ValueError(f"Embedding count mismatch: {len(embeddings)} != {len(chunked)}")
+
+        results = await asyncio.to_thread(
+            self.opensearch_client.bulk_index_chunks,
+            [
+                {"chunk_data": self._chunk_document(chunk, paper, self.embeddings_client.model), "embedding": embedding}
+                for (paper, chunk), embedding in zip(chunked, embeddings)
+            ],
+        )
+        if results["failed"] or len(set(results["ids"])) != len(results["ids"]):
+            raise ValueError(f"{results['failed']} chunks failed to index, or chunk IDs were not unique")
+
+        for paper, _ in chunked:
+            for key in ("chunks_created", "chunks_indexed", "embeddings_generated"):
+                stats[paper["arxiv_id"]][key] += 1
+        written = list(dict.fromkeys(paper["arxiv_id"] for paper, _ in chunked))
+        deleted = await asyncio.to_thread(self.opensearch_client.delete_stale_chunks, written, results["ids"])
+        stats[written[0]]["stale_chunks_deleted"] = deleted
+        return stats
+
     @staticmethod
     def _chunk_document(chunk, paper_data: Dict, embedding_model: str) -> Dict[str, Any]:
         """Build the OpenSearch document for a chunk, with denormalized paper metadata."""
@@ -138,6 +193,8 @@ class HybridIndexingService:
             "authors": ", ".join(authors) if isinstance(authors, list) else authors,
             "abstract": paper_data.get("abstract", ""),
             "categories": paper_data.get("categories", []),
+            # Missing means unreadable, not public: a caller that forgets it must not leak.
+            "allowed_groups": paper_data.get("allowed_groups") or [],
             "published_date": paper_data.get("published_date"),
         }
 

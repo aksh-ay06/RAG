@@ -1,0 +1,33 @@
+{
+  "questions": 100,
+  "users": {
+    "anonymous": {
+      "readable_papers": 6068,
+      "results_checked": 3000,
+      "leaked": 0,
+      "searches_with_fewer_than_10_results": 0,
+      "leaked_if_only_keyword_half_is_filtered": "14 of 1000"
+    },
+    "researcher": {
+      "readable_papers": 8790,
+      "results_checked": 3000,
+      "leaked": 0,
+      "searches_with_fewer_than_10_results": 0,
+      "leaked_if_only_keyword_half_is_filtered": "4 of 1000"
+    },
+    "lawyer": {
+      "readable_papers": 7851,
+      "results_checked": 3000,
+      "leaked": 0,
+      "searches_with_fewer_than_10_results": 0,
+      "leaked_if_only_keyword_half_is_filtered": "2 of 1000"
+    },
+    "board member": {
+      "readable_papers": 6274,
+      "results_checked": 3000,
+      "leaked": 0,
+      "searches_with_fewer_than_10_results": 0,
+      "leaked_if_only_keyword_half_is_filtered": "13 of 1000"
+    }
+  }
+}

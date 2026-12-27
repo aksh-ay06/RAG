@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from fastapi import APIRouter, HTTPException
-from src.dependencies import EmbeddingsDep, OpenSearchDep
+from src.dependencies import EmbeddingsDep, OpenSearchDep, PrincipalDep
 from src.exceptions import SearchUnavailableError
 from src.schemas.api.search import HybridSearchRequest, SearchHit, SearchResponse
 
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/hybrid-search", tags=["hybrid-search"])
 
 @router.post("/", response_model=SearchResponse)
 async def hybrid_search(
-    request: HybridSearchRequest, opensearch_client: OpenSearchDep, embeddings_service: EmbeddingsDep
+    request: HybridSearchRequest, opensearch_client: OpenSearchDep, embeddings_service: EmbeddingsDep, principal: PrincipalDep
 ) -> SearchResponse:
     """Search chunks with BM25, or hybrid BM25 + vector when embeddings are available."""
     query_embedding = None
@@ -36,6 +36,7 @@ async def hybrid_search(
             latest=request.latest_papers,
             use_hybrid=query_embedding is not None,
             min_score=request.min_score,
+            groups=principal.readable_groups,
         )
     except SearchUnavailableError as e:
         logger.warning(f"Search unavailable: {e}")
