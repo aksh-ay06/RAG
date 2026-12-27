@@ -19,6 +19,7 @@ from src.dependencies import (
     get_opensearch_client,
 )
 from src.routers.ask import ask_router
+from src.schemas.api.ask import AskResponse
 
 from tests.factories import with_llm_limits
 
@@ -173,6 +174,28 @@ async def test_stateless_request_checks_exact_match_cache(base_payload):
     await post_ask(app, base_payload)
 
     cache.find_cached_response.assert_called_once()
+
+
+async def test_cached_answer_starts_a_session_that_can_be_continued(base_payload):
+    """The turn is saved under the new session, so a follow-up knows what it follows."""
+    cache = make_fake_cache()
+    cache.find_cached_response.return_value = AskResponse(
+        query=base_payload["query"], answer="Cached answer", sources=[], chunks_used=1, search_mode="bm25"
+    )
+    app = make_app(
+        opensearch=make_fake_opensearch(),
+        embeddings=make_fake_embeddings(),
+        ollama=make_fake_ollama(),
+        langfuse_tracer=make_fake_langfuse(),
+        cache=cache,
+    )
+    response = (await post_ask(app, base_payload)).json()
+
+    assert response["cached"] is True
+    cache.append_to_session_history.assert_awaited_once_with(
+        response["session_id"], base_payload["query"], "Cached answer", ""
+    )
+    cache.store_response.assert_not_called()
 
 
 async def test_stateless_request_stores_response_in_cache(base_payload):

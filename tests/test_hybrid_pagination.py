@@ -139,3 +139,13 @@ def test_bm25_without_min_score_sends_none():
     client.search_unified(query="q", use_hybrid=False)
 
     assert "min_score" not in sent_body(client)
+
+
+def test_keyword_search_ranks_by_relevance_unless_asked_for_the_latest():
+    client = make_client()
+
+    client.search_papers("q")
+    assert "sort" not in sent_body(client)
+
+    client.search_papers("q", latest=True)
+    assert "published_date" in sent_body(client)["sort"][0]

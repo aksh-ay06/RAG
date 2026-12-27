@@ -102,12 +102,16 @@ class RAGService:
         try:
             if has_session:
                 return await self.cache.get_session_history(session_id, self.principal.session_owner), None
-            return [], await self.cache.find_cached_response(request, self.principal.readable_groups)
+            cached = await self.cache.find_cached_response(request, self.principal.readable_groups)
         except Exception as e:
             # CacheClient already fails open; this guards the request against any
             # other cache implementation or bug. The cache is never worth a failure.
             logger.warning(f"Cache unavailable while loading context, continuing without it: {e}")
             return [], None
+        if cached:
+            # Otherwise a follow-up would not know what it follows.
+            await self._record_turn(request, cached, session_id)
+        return [], cached
 
     async def retrieve(self, request: AskRequest, trace=None, history: Optional[List[dict]] = None) -> Retrieval:
         """Find the chunks to answer from, among papers the caller may read.
@@ -223,14 +227,17 @@ class RAGService:
         """
         if not self.cache:
             return
+        await self._record_turn(request, response, session_id)
+        if not has_session:
+            try:
+                await self.cache.store_response(request, response, self.principal.readable_groups)
+            except Exception as e:
+                logger.warning(f"Could not cache response: {e}")
+
+    async def _record_turn(self, request: AskRequest, response: AskResponse, session_id: str) -> None:
         try:
             await self.cache.append_to_session_history(
                 session_id, request.query, response.answer, self.principal.session_owner
             )
         except Exception as e:
             logger.warning(f"Could not record session history for {session_id}: {e}")
-        if not has_session:
-            try:
-                await self.cache.store_response(request, response, self.principal.readable_groups)
-            except Exception as e:
-                logger.warning(f"Could not cache response: {e}")

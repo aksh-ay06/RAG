@@ -4,8 +4,6 @@ This configuration supports both keyword search (BM25) and vector similarity sea
 using HNSW algorithm for approximate nearest neighbor search.
 """
 
-ARXIV_PAPERS_CHUNKS_INDEX = "arxiv-papers-chunks"
-
 def chunks_index_mapping(dimension: int = 1024, space_type: str = "cosinesimil") -> dict:
     """Index mapping for paper chunks with vector embeddings.
 
@@ -77,9 +75,6 @@ def chunks_index_mapping(dimension: int = 1024, space_type: str = "cosinesimil")
         },
     }
 
-
-# Default mapping (Jina v3, 1024 dimensions), kept for notebooks.
-ARXIV_PAPERS_CHUNKS_MAPPING = chunks_index_mapping()
 
 HYBRID_RRF_PIPELINE = {
     "id": "hybrid-rrf-pipeline",

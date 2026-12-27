@@ -11,7 +11,7 @@ flowchart TD
     Q -->|yes| HL[Load history from Redis]
     Q -->|no| CC{"Exact cache hit?"}
 
-    CC -->|yes| RET[Return cached response]
+    CC -->|yes| RET[Persist turn to Redis, return cached response]
     RET --> GU
 
     CC -->|no| EMB[Jina embed query]
@@ -44,5 +44,5 @@ flowchart TD
 
 | Key | TTL | Notes |
 |---|---|---|
-| `exact_cache:{sha256[:16]}` | 6 h | Keyed on query + model + top_k + use_hybrid + categories |
-| `session:{id}:history` | 24 h | Resets on each turn. Stores last 5 turns (10 messages) |
+| `exact_cache:{sha256[:16]}` | 6 h | Keyed on query + model + top_k + use_hybrid + categories + the caller's groups + index version |
+| `session:{id}:history` | 24 h | `session:{owner}:{id}:history` for signed-in users. Resets on each turn. Stores last 5 turns (10 messages) |
