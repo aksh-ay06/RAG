@@ -7,6 +7,9 @@ python-dateutil>=2.8.0
 # PDF processing dependencies
 docling>=2.0.0
 
+# Local embeddings (EMBEDDING__PROVIDER=local); uses the torch that docling installs
+sentence-transformers>=5.1.0
+
 # Search engine dependencies
 opensearch-py>=2.4.0
 

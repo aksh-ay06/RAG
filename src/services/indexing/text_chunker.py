@@ -88,6 +88,11 @@ class TextChunker:
             except Exception as e:
                 logger.warning(f"Section-based chunking failed for {arxiv_id}: {e}")
 
+        # No PDF text yet: index the title and abstract, so the paper can be found now
+        # and is replaced by its full text once the PDF is parsed.
+        if not (full_text and full_text.strip()) and abstract and abstract.strip():
+            return [self._create_section_chunk(f"{title}\n\nAbstract: {abstract}", "Abstract", 0, arxiv_id, paper_id)]
+
         # Fallback to traditional word-based chunking
         logger.info(f"Using traditional word-based chunking for {arxiv_id}")
         return self.chunk_text(full_text, arxiv_id, paper_id)

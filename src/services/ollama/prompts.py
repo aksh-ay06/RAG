@@ -2,6 +2,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+# What the system prompt tells the model to say when the excerpts hold no answer.
+NO_ANSWER_MARKER = "NO_ANSWER"
+
 
 class RAGPromptBuilder:
     """Builder class for creating RAG prompts."""
@@ -62,7 +65,7 @@ class RAGPromptBuilder:
 
         prompt += f"### Question:\n{query}\n\n"
         prompt += (
-            "### Answer:\nProvide a natural, conversational response (not JSON) and cite sources using [arXiv:id] format.\n\n"
+            f"### Answer (cite sources as [arXiv:id], or reply {NO_ANSWER_MARKER} if the excerpts do not contain the answer):\n"
         )
 
         return prompt

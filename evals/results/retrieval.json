@@ -1,0 +1,78 @@
+{
+  "papers": 10000,
+  "questions": 402,
+  "accuracy": {
+    "bm25": {
+      "recall@1": 0.475,
+      "recall@3": 0.624,
+      "recall@5": 0.672,
+      "recall@10": 0.718,
+      "recall@20": 0.78,
+      "mrr@10": 0.565,
+      "ndcg@10": 0.6
+    },
+    "vector": {
+      "recall@1": 0.474,
+      "recall@3": 0.633,
+      "recall@5": 0.669,
+      "recall@10": 0.736,
+      "recall@20": 0.793,
+      "mrr@10": 0.57,
+      "ndcg@10": 0.606
+    },
+    "hybrid": {
+      "recall@1": 0.514,
+      "recall@3": 0.67,
+      "recall@5": 0.74,
+      "recall@10": 0.796,
+      "recall@20": 0.844,
+      "mrr@10": 0.618,
+      "ndcg@10": 0.659
+    },
+    "hybrid+rerank": {
+      "recall@1": 0.539,
+      "recall@3": 0.697,
+      "recall@5": 0.74,
+      "recall@10": 0.796,
+      "recall@20": 0.844,
+      "mrr@10": 0.638,
+      "ndcg@10": 0.673
+    }
+  },
+  "recall@3_gain_95ci": {
+    "hybrid over bm25": [
+      0.011,
+      0.08
+    ],
+    "hybrid over vector": [
+      -0.001,
+      0.075
+    ],
+    "reranking over hybrid": [
+      0.0,
+      0.053
+    ]
+  },
+  "latency_ms": {
+    "embed": {
+      "p50": 30.1,
+      "p95": 234.2
+    },
+    "bm25": {
+      "p50": 38.7,
+      "p95": 277.0
+    },
+    "vector": {
+      "p50": 13.0,
+      "p95": 79.8
+    },
+    "hybrid": {
+      "p50": 191.8,
+      "p95": 1522.9
+    },
+    "rerank": {
+      "p50": 378.4,
+      "p95": 2626.4
+    }
+  }
+}

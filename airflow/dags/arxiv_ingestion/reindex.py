@@ -27,7 +27,7 @@ from src.services.indexing.factory import make_hybrid_indexing_service
 from src.services.opensearch.client import OpenSearchClient
 from src.services.opensearch.factory import make_opensearch_client_fresh
 
-from .indexing import MAX_PAPERS_PER_RUN, _paper_to_index_doc, index_pending_papers
+from .indexing import LOAD_BATCH_SIZE, _paper_to_index_doc, drain_pending
 
 logger = logging.getLogger(__name__)
 
@@ -36,29 +36,11 @@ logger = logging.getLogger(__name__)
 MAX_REBUILD_FAILURE_RATIO = 0.01
 
 
-async def drain_pending(session, make_indexing_service: Callable, batch_size: int = MAX_PAPERS_PER_RUN) -> dict:
-    """Index pending papers batch by batch until none are left or a batch makes no progress.
-
-    Papers that keep failing stay pending (the next scheduled run retries them);
-    stopping on a batch that marks nothing keeps them from looping forever.
-    """
-    totals = {"batches": 0, "papers_marked_indexed": 0, "failed_arxiv_ids": []}
-    while True:
-        stats = await index_pending_papers(session, make_indexing_service(), limit=batch_size)
-        totals["batches"] += 1
-        totals["papers_marked_indexed"] += stats["papers_marked_indexed"]
-        totals["failed_arxiv_ids"].extend(stats["failed_arxiv_ids"])
-        if stats["papers_processed"] == 0 or stats["papers_marked_indexed"] == 0:
-            break
-        logger.info(f"Rebuild progress: {totals['papers_marked_indexed']} papers indexed so far")
-    return totals
-
-
 async def rebuild_into_new_index(
     session,
     opensearch_client: OpenSearchClient,
     make_indexing_service: Callable[[OpenSearchClient], object],
-    batch_size: int = MAX_PAPERS_PER_RUN,
+    batch_size: int = LOAD_BATCH_SIZE,
     max_failure_ratio: float = MAX_REBUILD_FAILURE_RATIO,
 ) -> dict:
     """Build a new physical index from PostgreSQL and swap it in behind the alias.
@@ -72,6 +54,7 @@ async def rebuild_into_new_index(
         the old one keeps serving
     """
     repo = PaperRepository(session)
+    papers_per_batch = get_settings().indexing.papers_per_batch
     new_index = opensearch_client.create_physical_index()
     target = opensearch_client.for_index(new_index)
     indexed: Dict[UUID, int] = {}
@@ -81,13 +64,15 @@ async def rebuild_into_new_index(
         for batch in repo.iter_papers(batch_size):
             service = make_indexing_service(target)
             try:
-                for paper in batch:
-                    version = paper.version  # the version being written to the new index
-                    result = await service.index_paper(_paper_to_index_doc(paper))
-                    if result["errors"]:
-                        failed.append(paper.arxiv_id)
-                    else:
-                        indexed[paper.id] = version
+                for start in range(0, len(batch), papers_per_batch):
+                    papers = batch[start : start + papers_per_batch]
+                    versions = {paper.id: paper.version for paper in papers}  # being written to the new index
+                    results = await service.index_papers([_paper_to_index_doc(paper) for paper in papers])
+                    for paper in papers:
+                        if results[paper.arxiv_id]["errors"]:
+                            failed.append(paper.arxiv_id)
+                        else:
+                            indexed[paper.id] = versions[paper.id]
             finally:
                 await service.embeddings_client.close()
             logger.info(f"Rebuild into {new_index}: {len(indexed)} indexed, {len(failed)} failed so far")

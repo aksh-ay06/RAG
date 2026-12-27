@@ -17,10 +17,11 @@ import json
 import logging
 import time
 from datetime import timedelta
-from typing import Awaitable, Callable, Optional, TypeVar
+from typing import Awaitable, Callable, Iterable, Optional, TypeVar
 
 import redis.asyncio as aioredis
 from redis.exceptions import WatchError
+from src.auth import readable_groups
 from src.config import RedisSettings
 from src.schemas.api.ask import AskRequest, AskResponse
 
@@ -103,8 +104,11 @@ class CacheClient:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _generate_cache_key(request: AskRequest, corpus_generation: int) -> str:
-        """Exact cache key for a request against a given corpus generation."""
+    def _generate_cache_key(request: AskRequest, corpus_generation: int, groups: Optional[Iterable[str]] = None) -> str:
+        """Exact cache key for a request against a given corpus generation.
+
+        Includes the caller's groups: an answer may quote papers that others cannot read.
+        """
         key_data = {
             "query": request.query,
             "model": request.model,
@@ -112,6 +116,7 @@ class CacheClient:
             "use_hybrid": request.use_hybrid,
             "categories": sorted(request.categories) if request.categories else [],
             "corpus_generation": corpus_generation,
+            "groups": readable_groups(groups),
         }
         key_string = json.dumps(key_data, sort_keys=True)
         # 16 hex chars = 64 bits of the SHA-256 digest. Collision probability
@@ -132,7 +137,7 @@ class CacheClient:
 
         return await self._guarded("generation read", read, None, state=True)
 
-    async def find_cached_response(self, request: AskRequest) -> Optional[AskResponse]:
+    async def find_cached_response(self, request: AskRequest, groups: Optional[Iterable[str]] = None) -> Optional[AskResponse]:
         """Cached answer for this exact request against the current corpus, if any."""
 
         generation = await self._corpus_generation()
@@ -140,7 +145,7 @@ class CacheClient:
             return None
 
         async def lookup() -> Optional[AskResponse]:
-            key = self._generate_cache_key(request, generation)
+            key = self._generate_cache_key(request, generation, groups)
             raw = await self.redis.get(key)
             if not raw:
                 return None
@@ -152,7 +157,7 @@ class CacheClient:
 
         return await self._guarded("cache lookup", lookup, None)
 
-    async def store_response(self, request: AskRequest, response: AskResponse) -> bool:
+    async def store_response(self, request: AskRequest, response: AskResponse, groups: Optional[Iterable[str]] = None) -> bool:
         """Cache an answer for this exact request against the current corpus."""
 
         generation = await self._corpus_generation()
@@ -160,7 +165,7 @@ class CacheClient:
             return False
 
         async def store() -> bool:
-            key = self._generate_cache_key(request, generation)
+            key = self._generate_cache_key(request, generation, groups)
             return bool(await self.redis.set(key, response.model_dump_json(), ex=self.ttl))
 
         return await self._guarded("cache store", store, False)
@@ -170,14 +175,16 @@ class CacheClient:
     # ------------------------------------------------------------------
 
     @staticmethod
-    def _session_key(session_id: str) -> str:
-        return f"session:{session_id}:history"
+    def _session_key(session_id: str, owner: str = "") -> str:
+        """``owner`` (``Principal.session_owner``) keeps a leaked session ID from
+        opening someone else's conversation."""
+        return f"session:{owner}:{session_id}:history" if owner else f"session:{session_id}:history"
 
-    async def get_session_history(self, session_id: str) -> list[dict]:
+    async def get_session_history(self, session_id: str, owner: str = "") -> list[dict]:
         """The most recent messages of the session (oldest first)."""
 
         async def load() -> list[dict]:
-            raw = await self.state.get(self._session_key(session_id))
+            raw = await self.state.get(self._session_key(session_id, owner))
             if not raw:
                 return []
             try:
@@ -188,13 +195,13 @@ class CacheClient:
 
         return await self._guarded("history load", load, [], state=True)
 
-    async def append_to_session_history(self, session_id: str, user_msg: str, assistant_msg: str) -> None:
+    async def append_to_session_history(self, session_id: str, user_msg: str, assistant_msg: str, owner: str = "") -> None:
         """Append a user/assistant turn atomically and reset the session TTL.
 
         Uses WATCH/MULTI so concurrent requests on the same session cannot lose
         each other's turns. History is trimmed to the most recent messages.
         """
-        key = self._session_key(session_id)
+        key = self._session_key(session_id, owner)
         max_retries = 5
 
         async def append() -> None:

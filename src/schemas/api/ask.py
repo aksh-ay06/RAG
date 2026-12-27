@@ -23,7 +23,10 @@ class AskRequest(BaseModel):
     use_hybrid: bool = Field(True, description="Use hybrid search (BM25 + vector)")
     model: str = Field("llama3.2:1b", description="Ollama model to use for generation")
     categories: Optional[List[str]] = Field(None, description="Filter by arXiv categories")
-    session_id: Optional[str] = Field(None, description="Session ID for multi-turn dialogue. Omit for single-turn.")
+    # No separators allowed: the ID becomes part of a Redis key.
+    session_id: Optional[str] = Field(
+        None, description="Session ID for multi-turn dialogue. Omit for single-turn.", pattern=r"^[A-Za-z0-9_-]{1,128}$"
+    )
 
 
 class AskResponse(BaseModel):
@@ -46,5 +49,12 @@ class AskResponse(BaseModel):
     sources: List[str] = Field(..., description="PDF URLs of source papers")
     chunks_used: int = Field(..., description="Number of chunks used for generation")
     search_mode: str = Field(..., description="Search mode used: bm25 or hybrid")
+    answered: bool = Field(True, description="False when the readable papers do not contain an answer")
+    no_answer_reason: Optional[str] = Field(
+        None,
+        description="Why there is no answer: no_match (search found nothing), low_relevance (nothing found "
+        "addresses the question), model_declined (the model found no answer in the excerpts) or "
+        "unsupported_citation (the model cited a paper it was not shown)",
+    )
     cached: bool = Field(False, description="Whether the response was served from cache")
     session_id: Optional[str] = Field(None, description="Session ID to pass in subsequent requests.")

@@ -2,7 +2,7 @@
 
 Question answering over arXiv cs.AI papers. A daily pipeline ingests new papers and their PDFs, and a FastAPI service answers questions about them using hybrid search and a local LLM, including follow-up questions. It doesn't need an OpenAI key.
 
-Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 222 tests.
+Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 281 tests.
 
 ## Why
 
@@ -34,7 +34,9 @@ PostgreSQL is the source of truth. The OpenSearch index is built from it and can
 
 ## How it works
 
-Search combines BM25 and k-NN with reciprocal rank fusion, so it finds both exact terms and paraphrases without weights to tune. Docling extracts each paper's sections, and chunks follow section boundaries (600 words with a 100-word overlap).
+Search combines BM25 and k-NN with reciprocal rank fusion, so it finds both exact terms and paraphrases without weights to tune. A small cross-encoder then rescores the top 5 and decides whether they are relevant enough to answer from. Docling extracts each paper's sections, and chunks follow section boundaries (600 words with a 100-word overlap).
+
+Papers are indexed in batches of 50, with one embedding call and one bulk write per batch. A paper whose PDF is not parsed yet is searchable by title and abstract, and its full text replaces that later.
 
 Indexing can be rerun safely. Chunks have deterministic IDs (`arxiv_id:chunk_index`), and old chunks are deleted only after the new ones are written, so a retry never duplicates a paper and a failure never removes one from search. Changes are tracked with a row version counter instead of timestamps, since two writes in the same clock tick, or a clock going backwards, could hide an update.
 
@@ -44,10 +46,38 @@ A full rebuild creates a new index next to the live one and then swaps an alias,
 
 If search or the LLM is down, the API returns `503` instead of an empty answer. Redis has short timeouts and a circuit breaker, search falls back to BM25 when there is no Jina key, and a Langfuse failure doesn't affect requests. The answer cache is invalidated when the corpus changes, and sessions are kept in a separate Redis instance that doesn't evict.
 
+## Access control
+
+Each paper has a list of groups that may read it (`papers.allowed_groups`, `public` by default). Callers send `Authorization: Bearer <key>`, and keys map to a user and groups in `AUTH__API_KEYS`, stored as SHA-256 hashes. Without a key you see public papers only, and a wrong key gets a `401`.
+
+```bash
+python -m src.services.access 2401.00001 research legal   # only these groups
+python -m src.services.access 2401.00001 --nobody
+```
+
+- OpenSearch applies the filter inside both the BM25 and the vector search. Filtering BM25 alone is not enough: the vector half still returned restricted papers.
+- Cached answers are kept per set of groups, and conversations per user.
+- Forgetting to pass groups in code searches public papers only, and a chunk without groups is readable by no one.
+- A refusal reads the same whether the paper is missing or restricted.
+- A change applies to search as soon as the command returns.
+
+The chat UI sends no key, so it shows public papers only. The filter protects the API, not OpenSearch itself, so Compose publishes OpenSearch and the other internal services on localhost only.
+
+## When there is no answer
+
+The response has `"answered": false`, no sources, and a reason:
+
+| `no_answer_reason` | Meaning | LLM called |
+|---|---|---|
+| `no_match` | Search found nothing | no |
+| `low_relevance` | The best passage does not address the question | no |
+| `model_declined` | The model found no answer in the excerpts | yes |
+| `unsupported_citation` | The model cited a paper it was not shown | yes |
+
 ## Tests
 
 ```bash
-uv run pytest          # 222 tests, about 20 s, no running services needed
+uv run pytest          # 281 tests, no running services needed
 ```
 
 External systems are replaced with fakes: SQLite for Postgres, in-memory versions of OpenSearch's bulk and alias APIs, and `httpx.MockTransport` for arXiv and Ollama. The tests include fault injection (search or LLM down, Redis failing, a cut-off LLM stream, a hung dependency), data checks (repeat indexing, a paper edited during a rebuild, a timestamp collision, migrations on old schemas) and unit tests.
@@ -64,9 +94,38 @@ External systems are replaced with fakes: SQLite for Postgres, in-memory version
 
 Retrieval and embedding take under 500 ms together. Generation is slow because Ollama runs on the CPU inside Docker, and GPU passthrough would help the most.
 
+## Evaluation
+
+Measured on 10,000 computer-science papers (title and abstract) from [LitSearch](https://huggingface.co/datasets/princeton-nlp/LitSearch), with bge-small embeddings, on a 4-core laptop CPU (i7-8565U) without a GPU. Steps to reproduce are in [`evals/`](evals/README.md).
+
+**Retrieval**, 402 questions labelled with the papers that answer them:
+
+| | Recall@1 | Recall@3 | Recall@10 | MRR@10 | Median time |
+|---|---|---|---|---|---|
+| BM25 | 47.5% | 62.4% | 71.8% | 0.565 | 39 ms |
+| Vector | 47.4% | 63.3% | 73.6% | 0.570 | 43 ms |
+| Hybrid (RRF) | 51.4% | 67.0% | 79.6% | 0.618 | 222 ms |
+| Hybrid + rescoring the top 5 | 53.9% | 69.7% | 79.6% | 0.638 | 600 ms |
+
+In the top 3, hybrid search finds more than BM25 (95% interval +1.1 to +8.0 points). Its lead over vector search (-0.1 to +7.5) and the gain from rescoring (+0.0 to +5.3) are not conclusive; rescoring is there mainly to detect missing answers.
+
+**Access control**, 100 questions as 4 users in 3 search modes: 12,000 results checked, 0 outside the user's groups. Filtering only the BM25 half leaked 33 of 4,000 hybrid results.
+
+**Refusals**, with the threshold chosen on one half of the questions and measured on the other:
+
+| Question | Refused by the relevance check |
+|---|---|
+| Off-topic (should refuse) | 100.0% |
+| Answerable (should not refuse) | 4.5% |
+| Same field, but the right paper was removed (should refuse) | 16.0% |
+
+The last row is the weak spot. Those are real questions whose papers were removed from the index, so close matches remain, and neither this check nor a 1B model separates "close" from "answers it". In a sample of 10 of them, the full pipeline refused 3, the model said in its own words that it found nothing in 2, and it gave a wrong answer in 5. The 1B model also errs the other way: shown the right paper for 7 answerable questions, it declined 4.
+
+**Indexing**: 10,000 papers in 24 minutes (6.9 per second), nearly all of it computing embeddings on the CPU.
+
 ## Quick start
 
-You need Docker and a free [Jina AI](https://jina.ai/) API key.
+You need Docker and a free [Jina AI](https://jina.ai/) API key, or set `EMBEDDING__PROVIDER=local` and `OPENSEARCH__VECTOR_DIMENSION=384` to compute embeddings on your own CPU.
 
 ```bash
 git clone https://github.com/aksh-ay06/RAG.git && cd RAG
@@ -86,6 +145,8 @@ uv run python gradio_launcher.py  # chat UI at http://localhost:7861
 | Airflow | http://localhost:8080 |
 | Langfuse | http://localhost:3000 |
 
+Upgrading from a version without access control: after migrating, trigger `arxiv_reindex_all` with `recreate_index`. The old index cannot be filtered, so searches fail until then.
+
 To rebuild the index from Postgres, trigger `arxiv_reindex_all` in Airflow (add `recreate_index` if the mapping changed). The daily report shows ingestion and backlog sizes, and warns when the PDF backlog grows past `ARXIV__MAX_PDFS_PER_RUN`.
 
 ## Layout
@@ -100,12 +161,13 @@ src/
 airflow/dags/     daily ingestion DAG, manual index-rebuild DAG
 migrations/       Alembic schema and data migrations
 tests/            unit, integration and fault-injection tests
+evals/            10,000-paper evaluation: accuracy, access control, refusals
 ```
 
 ## Next steps
 
-- An evaluation set with RAGAS, so chunking, retrieval and prompt changes can be compared with numbers.
-- A cross-encoder reranker over the top 20 results.
+- A larger LLM, and a check that the cited passage supports each claim. The 1B model is the main source of wrong answers.
+- The same evaluation on full-text chunks; the current one covers titles and abstracts.
 - HyDE query expansion for better recall on technical text.
 - GPU inference for Ollama, which should bring generation from ~51 s to about 2 s.
-- User accounts, so conversations persist across devices.
+- Single sign-on instead of API keys.

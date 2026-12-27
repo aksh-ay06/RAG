@@ -1,0 +1,10 @@
+{
+  "papers_pending_at_start": 10000,
+  "papers_indexed": 10000,
+  "failed": 0,
+  "seconds": 1452.9,
+  "papers_per_second": 6.9,
+  "papers_per_batch": 50,
+  "chunks_in_index": 10000,
+  "index_size_mb": 113.4
+}

@@ -28,6 +28,7 @@ from src.dependencies import (
 )
 from src.routers.ask import stream_router
 from src.schemas.api.ask import AskResponse
+from src.services.rag.service import NO_RESULTS_ANSWER
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -304,7 +305,7 @@ async def test_stream_stateless_appends_turn_to_history(base_payload):
     await post_stream(app, base_payload)
 
     cache.append_to_session_history.assert_called_once()
-    _, user_msg, assistant_msg = cache.append_to_session_history.call_args.args
+    _, user_msg, assistant_msg, _ = cache.append_to_session_history.call_args.args
     assert user_msg == base_payload["query"]
     assert assistant_msg == "Generated"
 
@@ -340,7 +341,7 @@ async def test_stream_session_fetches_history(base_payload):
     payload = {**base_payload, "session_id": "my-stream-session"}
     await post_stream(app, payload)
 
-    cache.get_session_history.assert_called_once_with("my-stream-session")
+    cache.get_session_history.assert_called_once_with("my-stream-session", "")
 
 
 async def test_stream_session_skips_exact_match_cache(base_payload):
@@ -386,7 +387,7 @@ async def test_stream_session_appends_turn(base_payload):
     await post_stream(app, payload)
 
     cache.append_to_session_history.assert_called_once()
-    session_id_arg, user_msg, assistant_msg = cache.append_to_session_history.call_args.args
+    session_id_arg, user_msg, assistant_msg, _ = cache.append_to_session_history.call_args.args
     assert session_id_arg == "my-stream-session"
     assert user_msg == base_payload["query"]
     assert assistant_msg == "Session answer"
@@ -465,7 +466,9 @@ async def test_stream_no_chunks_emits_fallback_done_event(base_payload):
 
     assert len(events) == 1
     assert events[0].get("done") is True
-    assert "No relevant information found" in events[0].get("answer", "")
+    assert events[0]["answer"] == NO_RESULTS_ANSWER
+    assert events[0]["answered"] is False
+    assert events[0]["no_answer_reason"] == "no_match"
 
 
 async def test_stream_cache_failure_does_not_break_request(base_payload):

@@ -141,6 +141,10 @@ def test_change_during_indexing_is_not_lost(session):
 # ---------------------------------------------------------------------------
 
 
+async def index_one_by_one(service, docs):
+    return {doc["arxiv_id"]: await service.index_paper(doc) for doc in docs}
+
+
 def fake_indexing_service(failing: set[str] = frozenset()):
     async def index_paper(doc):
         errors = 1 if doc["arxiv_id"] in failing else 0
@@ -154,6 +158,7 @@ def fake_indexing_service(failing: set[str] = frozenset()):
 
     service = MagicMock()
     service.index_paper = AsyncMock(side_effect=index_paper)
+    service.index_papers = lambda docs: index_one_by_one(service, docs)
     service.embeddings_client.close = AsyncMock()
     return service
 

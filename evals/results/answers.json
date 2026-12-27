@@ -1,0 +1,632 @@
+[
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Which paper first found that multilingual models can inference cross-lingual supervision in MLM training by themself?",
+    "relevance": 3.11,
+    "seconds": 48.5,
+    "shown": [
+      "247363308",
+      "259370532",
+      "220920191"
+    ],
+    "answer": "[1. arXiv:247363308]",
+    "refused": null
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Which paper first showed that task-specific knowledge embedded in parameters can be extracted from one LLM using seed samples and transferred to another via parameter-efficient fine-tuning?",
+    "relevance": 0.85,
+    "seconds": 43.1,
+    "shown": [
+      "264172668",
+      "253098972",
+      "256358906"
+    ],
+    "answer": "The correct paper is [2] arXiv:253098972]. This paper demonstrated that task-specific knowledge embedded in parameters can be extracted from one LLM using seed samples and transferred to another via parameter-efficient fine-tuning. Specifically, they showed that a simple ensemble of model predictions based on different source prompts outperforms existing multi-prompt knowledge transfer approaches such as source prompt fusion in the few-shot setting.",
+    "refused": null
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "What techniques and frameworks have been suggested for summarizing extensive texts under resource-constrained conditions?",
+    "relevance": -2.07,
+    "seconds": 34.0,
+    "shown": [
+      "11329372",
+      "248835547",
+      "2991926"
+    ],
+    "answer": "According to papers [1] and [3], techniques that can be used for summarizing extensive texts under resource-constrained conditions include:\n\n* Building a classifier that predicts the quality of translation (summarization) based on sentence-level evaluation metrics\n* Pairing this classifier with a state-of-the-art summarization system to build an MT-aware summarization system\n* Using latent queries to model queries as discrete variables over document tokens, and learning representations compatible with observed and unobserved query verbalizations\n\nThese techniques can help balance improving machine translation quality while maintaining decent summarization quality under resource-constrained conditions.",
+    "refused": "low_relevance"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Could you suggest research that investigates graph-based methods for predicting connections in knowledge graphs, focusing on n-ary relational facts rather than just simple triple structures?",
+    "relevance": 5.98,
+    "seconds": 65.8,
+    "shown": [
+      "234763248",
+      "227230576",
+      "7958862"
+    ],
+    "answer": "Based on the provided excerpts, one potential research direction that investigates graph-based methods for predicting connections in knowledge graphs, focusing on n-ary relational facts rather than just simple triple structures, could be:\n\n[2. arXiv:227230576]\nAprilE: Attention with Pseudo Residual Connection for Knowledge Graph Embedding\n\nThis paper proposes a novel model, AprilE, which employs triple-level self-attention and pseudo residual connection to model relational patterns in knowledge graphs. By incorporating n-ary relations into the attention mechanism, it could provide insights into predicting connections between multiple entities and their relationships.\n\nHowever, another potential research direction that might be relevant is:\n\n[1. arXiv:234763248]\nLink Prediction on N-ary Relational Facts: A Graph-based Approach\n\nThis paper considers link prediction on knowledge graphs (KGs) and proposes a graph-based approach to this task. It represents n-ary structures as small heterogeneous graphs, models these graphs with edge-biased fully-connected attention, and captures global and local dependencies in each n-ary fact. This might provide a foundation for developing graph-based methods specifically designed for predicting connections in n-ary relational facts.\n\nNO_ANSWER",
+    "refused": "model_declined"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "What papers explore replacing schema linking with human annotations to study the maximum potential benefit of schema linking for text-to-SQL tasks?",
+    "relevance": -4.51,
+    "seconds": 22.4,
+    "shown": [
+      "202787764",
+      "253237772",
+      "10561150"
+    ],
+    "answer": "Based on the provided excerpts, it appears that paper [2] explores replacing schema linking with human annotations to study the maximum potential benefit of schema linking for text-to-SQL tasks. Specifically, REFILL (arXiv:253237772) introduces a framework for synthesizing high-quality and diverse parallel datasets by learning to retrieve-and-edit text queries from existing schemas and transferring them to the target schema. This approach aims to leverage human annotations to improve the accuracy of schema linking.",
+    "refused": "low_relevance"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Is there any paper that seamlessly integrates the multigrid structure in operator learning for solving partial differential equations (PDEs)?",
+    "relevance": 2.14,
+    "seconds": 18.6,
+    "shown": [
+      "264825357",
+      "224705257",
+      "254685748"
+    ],
+    "answer": "NO ANSWER",
+    "refused": "model_declined"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Is there any paper that explores using only an encoder-only masked language model for open-ended long text generation (such as story generation)?",
+    "relevance": 4.39,
+    "seconds": 17.2,
+    "shown": [
+      "259370630",
+      "231821638",
+      "249062554"
+    ],
+    "answer": "NO_ANSWER. The excerpts provided do not mention exploring using only an encoder-only masked language model for open-ended long text generation (such as story generation).",
+    "refused": "model_declined"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Could you suggest research that examines how strangers exchange information during discussions, specifically concentrating on the kinds of information typically shared during first encounters?",
+    "relevance": -2.12,
+    "seconds": 25.1,
+    "shown": [
+      "37426379",
+      "11688166",
+      "218470317"
+    ],
+    "answer": "The papers provided do not discuss the topic of strangers exchanging information during initial conversations. In fact, they focus on mirroring facial expressions and emotions in dyadic conversations, coordinating communication in the wild, and information seeking in the spirit of learning.\n\nTherefore, I must respond with NO_ANSWER.",
+    "refused": "low_relevance"
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "I'm exploring efficient transformer architectures for language embeddings and came across some work that utilizes advanced pre-trained models. Which paper should I reference to learn more about the use of XLM-R for multilingual representation learning in a transformer-based setting?",
+    "relevance": 1.64,
+    "seconds": 22.7,
+    "shown": [
+      "236460291",
+      "246000055",
+      "207880568"
+    ],
+    "answer": "To learn more about using XLM-R for multilingual representation learning in a transformer-based setting, you should reference arXiv:207880568. This paper discusses unsupervised cross-lingual representation learning at scale and presents XLM-R as an effective model for achieving significant performance gains on a wide range of cross-lingual transfer tasks.",
+    "refused": null
+  },
+  {
+    "kind": "answerable",
+    "version": "after",
+    "question": "Which paper contains quantitative results demonstrating taking VQ tokens as inputs is inferior to pixel images for dense recognition tasks?",
+    "relevance": 3.03,
+    "seconds": 19.7,
+    "shown": [
+      "259108646",
+      "258041281",
+      "263153393"
+    ],
+    "answer": "NO_ANSWER",
+    "refused": "model_declined"
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Which paper shows assessment of training instabilities at different levels for language models?",
+    "relevance": 2.68,
+    "seconds": 17.5,
+    "shown": [
+      "252385981",
+      "250390646",
+      "219558836"
+    ],
+    "answer": "[2. arXiv:250390646]",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Has there been any research that uses multiple models to learn the preferences of individual annotators, and then ensembles these models to obtain majority-vote preference scores while also having an uncertainty measure?",
+    "relevance": 0.4,
+    "seconds": 44.6,
+    "shown": [
+      "21725426",
+      "15263034",
+      "264289064"
+    ],
+    "answer": "NO_ANSWER",
+    "refused": "model_declined"
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Which papers should I refer to for learning about the application of transformer language models to the generation of argumentative text conclusions, including the assessment of their novelty and validity?",
+    "relevance": 0.82,
+    "seconds": 52.0,
+    "shown": [
+      "244345615",
+      "252847488",
+      "225062549"
+    ],
+    "answer": "Based on the provided papers, it appears that paper [2] discusses the application of BERT-based transformers for interdisciplinary research tasks, including the use of domain pre-training. Additionally, paper [3] mentions intrinsic quality assessment of arguments and their potential to be learned from an argument's text.\n\nTo specifically address the question about learning about the application of transformer language models to the generation of argumentative text conclusions, I would recommend referring to papers [2] and [3].",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Can you recommend a paper that uses an NLI model for sentence-level relation extraction using hypothesis generation and verification with entity-type constraints?",
+    "relevance": 1.44,
+    "seconds": 25.3,
+    "shown": [
+      "5476",
+      "236477597",
+      "225062645"
+    ],
+    "answer": "Based on the provided excerpts, I can suggest a paper that addresses this question: [2. arXiv:236477597]\n\nThis paper proposes an RAtionale Graph (RAG) to organize co-occurrence constraints among entity types, triggers, and relations in a holistic graph view for sentence-level relation extraction using hypothesis generation and verification with entity-type constraints.\n\nThey introduce the use of neural networks to predict entities and their corresponding attributes, including type and trigger, and then leverage these predictions to constrain the relationship between entities and their possible roles.",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "What paper shows that RLAIF can fully replace RLHF to align language models from scratch?",
+    "relevance": -0.67,
+    "seconds": 27.8,
+    "shown": [
+      "264306078",
+      "231648372",
+      "15069542"
+    ],
+    "answer": "The paper that shows that RLAIF (RLAIF) can fully replace RLHF (Safe Reinforcement Learning from Human Feedback) to align language models from scratch is arXiv:231648372. This paper demonstrates that by leveraging pre-trained contextualized word embeddings derived from multilingual trained language models, it is possible to achieve competitive results on the word alignment task even in the absence of explicit training on parallel data.",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Could you point me to research on binary classification systems that predict whether sentences within a context require clarification, particularly using the wikiHowToImprove dataset?",
+    "relevance": 0.78,
+    "seconds": 18.5,
+    "shown": [
+      "236459802",
+      "202773799",
+      "250390720"
+    ],
+    "answer": "There is no mention of the WikiHowToImprove dataset in any of the provided papers. Therefore, I cannot point you to research on this topic.",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Have any studies explored the creation of memory management systems in AI to improve sustained conversational capabilities and tackle the challenge of contextual retention over extended periods?",
+    "relevance": -3.75,
+    "seconds": 31.9,
+    "shown": [
+      "236034497",
+      "248496316",
+      "13806561"
+    ],
+    "answer": "Based on the provided excerpts, it appears that studies have explored memory management systems in AI to improve sustained conversational capabilities and tackle contextual retention. Specifically, papers like [1] and [2] discuss the creation of long-term open-domain conversation models, which can learn about each other's interests over multiple sessions.\n\nIn fact, paper [3] mentions a socially-aware dialog system that integrates rich contextual features into its recognition of social conversational strategies, suggesting that such systems have been explored. Additionally, papers like [1] and [2] discuss the use of retrieval-augmented methods and summarization-based approaches to improve long-context models' performance.\n\nTherefore, it seems that there has been research on creating memory management systems in AI to address sustained conversational capabilities and contextual retention over extended periods.",
+    "refused": "low_relevance"
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "ould you direct me to research that shows that the transfer of specialized knowledge between various ABSA tasks if trained under the same paradigm?",
+    "relevance": -1.2,
+    "seconds": 25.5,
+    "shown": [
+      "247594025",
+      "264172668",
+      "227247952"
+    ],
+    "answer": "There is no direct mention in the provided excerpts about the transfer of specialized knowledge between different domains. The focus is on the understanding and analysis of generalization performance in continual learning, specifically within the neural tangent kernel (NTK) regime and parametric knowledge distillation.",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Which paper first proposed a cross-domain language model to automatically generate much labeled data for a unlabeled target domain?",
+    "relevance": 5.52,
+    "seconds": 27.4,
+    "shown": [
+      "250390503",
+      "196181072",
+      "3013625"
+    ],
+    "answer": "[3. arXiv:3013625] is the paper that first proposed a cross-domain language model to automatically generate much labeled data for a unlabeled target domain. This approach builds on model distillation, which adapts and extends a framework originally proposed for model compression. By using soft probabilistic predictions as the (induced) supervisory labels in a parallel corpus of documents, the authors train classifiers successfully for new languages with no available labeled training data.",
+    "refused": null
+  },
+  {
+    "kind": "held_out",
+    "version": "after",
+    "question": "Could you recommend a study that explores the improvement of Chinese sequence labeling with BERT through the incorporation of lexical data via a character-to-word bilinear attention approach?",
+    "relevance": 0.88,
+    "seconds": 16.4,
+    "shown": [
+      "222377578",
+      "16435469",
+      "253761964"
+    ],
+    "answer": "[arXiv:252155734]\nA Character-to-Word Bilateral Attention Model for Chinese Sequence Labeling.",
+    "refused": "unsupported_citation"
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Which paper first found that multilingual models can inference cross-lingual supervision in MLM training by themself?",
+    "refused": null,
+    "relevance": 3.11,
+    "seconds": 28.4,
+    "shown": [
+      "259370532",
+      "220920191",
+      "248780442"
+    ],
+    "answer": "Multilingual pre-trained models have been able to infer cross-lingual supervision in MLM (masked language modeling) training from the beginning. Specifically, arXiv:220920191 suggests that researchers extended these approaches to learn sentence-level representations, which includes the ability to handle cross-lingual understanding and generation."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Which paper first showed that task-specific knowledge embedded in parameters can be extracted from one LLM using seed samples and transferred to another via parameter-efficient fine-tuning?",
+    "refused": null,
+    "relevance": 0.85,
+    "seconds": 30.1,
+    "shown": [
+      "253098972",
+      "248405974",
+      "264172668"
+    ],
+    "answer": "The paper that first demonstrated the concept of task-specific knowledge transfer in large language models is arXiv:253098972. This study showed that by using seed samples and fine-tuning with task-specific prompts, it's possible to extract and transfer knowledge from one model to another. Specifically, they found that a simple ensemble of model predictions based on different source prompts outperformed existing multi-prompt knowledge transfer approaches in the few-shot setting. Their method, Sample-specific Ensemble of Source Models (SESoM), has since been further developed and improved upon by other researchers."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "What techniques and frameworks have been suggested for summarizing extensive texts under resource-constrained conditions?",
+    "refused": null,
+    "relevance": -2.07,
+    "seconds": 40.8,
+    "shown": [
+      "2991926",
+      "248835547",
+      "11329372"
+    ],
+    "answer": "Summarizing extensive texts under resource-constrained conditions has garnered significant attention in the field of artificial intelligence. One approach is to leverage techniques from information retrieval and machine learning, such as summarization models that can learn from unlabeled data and adapt to new topics or domains [arXiv:2991926]. For instance, researchers have proposed integrating lexical repetition-based models with linguistically-aware summarizers to enhance the topical make-up of a text [arXiv:248835547].\n\nAnother promising direction is the development of framework-specific methods, such as SUMT: A Framework of Summarization and MT, which combines machine translation and text summarization tasks to provide high-quality summaries superior to baseline translations [arXiv:11329372]. The authors propose a novel system combination that uses supervised learning to predict translation quality and pairs it with state-of-the-art summarization models.\n\nAdditionally, techniques from knowledge retrieval and information extraction can also be employed to summarize extensive texts. For example, researchers have suggested leveraging named entity recognition (NER) and dependency parsing to identify key entities and relationships in a text [arXiv:248835547]. By incorporating these techniques into summarization models, authors can improve the accuracy and coherence of summaries under resource-constrained conditions.\n\nOverall, a range of techniques and frameworks has been proposed for summarizing extensive texts under resource-constrained conditions. By combining information from various sources, researchers hope to develop more efficient and effective methods for text summarization in a variety of scenarios."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Could you suggest research that investigates graph-based methods for predicting connections in knowledge graphs, focusing on n-ary relational facts rather than just simple triple structures?",
+    "refused": null,
+    "relevance": 5.98,
+    "seconds": 29.4,
+    "shown": [
+      "234763248",
+      "59316623",
+      "227230576"
+    ],
+    "answer": "Graph-based methods have been extensively explored for predicting connections in knowledge graphs. While previous work mainly focused on binary relations, researchers are now investigating approaches to handle higher-arity relations as well. One such approach is represented by the Tucker decomposition of the binary tensor representation of knowledge graph triples [2]. This method can be used to model diverse relational patterns, including symmetric and antisymmetric relations.\n\nIn addition to Tucker decomposition, another approach involves using triple-level self-attention with pseudo residual connection [3] to capture relational patterns. The proposed AprilE model treats head entity, relation, and tail entity as a sequence and captures the dependency within a triple. At the same time, the pseudo residual connection retains primitive semantic features.\n\nThese graph-based methods can be effective in predicting connections in knowledge graphs, particularly when considering n-ary relational facts. By modeling global and local dependencies in each fact, these approaches can capture associations that may not be apparent through simpler structure-based methods."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "What papers explore replacing schema linking with human annotations to study the maximum potential benefit of schema linking for text-to-SQL tasks?",
+    "refused": null,
+    "relevance": -4.51,
+    "seconds": 25.2,
+    "shown": [
+      "247450580",
+      "10561150",
+      "226283779"
+    ],
+    "answer": "The paper [2. arXiv:10561150] discusses applying universal schemas as a mechanism for ontology maintenance. This approach, proposed by Riedel et al., suggests that human annotations can be used to expand large-scale ontologies and improve their effectiveness in various applications. In the context of text-to-SQL semantic parsing, using schema linking with human annotations could potentially lead to improved performance on tasks such as cross-domain text-to-SQL semantic parsing [3. arXiv:226283779]."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Is there any paper that seamlessly integrates the multigrid structure in operator learning for solving partial differential equations (PDEs)?",
+    "refused": null,
+    "relevance": 2.14,
+    "seconds": 32.5,
+    "shown": [
+      "224705257",
+      "264825357",
+      "254685748"
+    ],
+    "answer": "The papers arXiv:264825357 [MgNO] and arXiv:254685748 [Guiding continuous operator learning through Physics-based boundary constraints] discuss multigrid structures in operator learning for solving PDEs, but they do not seamlessly integrate the multigrid structure into a unified architecture. \n\narXiv:224705257 [Fourier Neural Operator for Parametric Partial Differential Equations] discusses Fourier neural operators and their potential applications in solving PDEs, but it does not specifically address the integration of multigrid structures.\n\nIt is worth noting that there are other approaches to combining multigrid structures with neural network architectures, such as the use of convolutional neural networks (CNNs) with multigrid-inspired layers, but these approaches may not necessarily seamlessly integrate the multigrid structure into a unified architecture."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Is there any paper that explores using only an encoder-only masked language model for open-ended long text generation (such as story generation)?",
+    "refused": null,
+    "relevance": 4.39,
+    "seconds": 48.6,
+    "shown": [
+      "259370630",
+      "52012630",
+      "249062554"
+    ],
+    "answer": "Using only an encoder-only masked language model for open-ended long text generation involves leveraging the strengths of these models to generate stories. One approach is to utilize the encoder part of the model to generate text without directly relying on the decoder's ability to predict the next word in a sequence. This can be achieved by using the encoder as a preprocessor that generates context-specific text, which then feeds into the decoder for further refinement and prediction. However, this method doesn't necessarily mean generating entirely new text; rather, it involves manipulating existing text generated by an autoregressive model or transformer-based language models to create more coherent and engaging narratives.\n\nStudies like [arXiv:259370630] and [arXiv:52012630] explore the potential of pre-trained masked language models (MLMs) in long-form text generation tasks, including story generation. These papers suggest that using MLMs as a starting point for generating stories can lead to better performance on certain evaluation metrics compared to starting from scratch with autoregressive models.\n\nFor instance, [arXiv:52012630] proposes augmenting Seq2Seq models with adversarial training to generate more reasonable and diversified story endings. Similarly, [arXiv:249062554] explores fine-grained interpretable control into long-form text generators by utilizing RSTGen, a framework that integrates Rhetorical Structure Theory (RST) for discourse structure, semantics, and topic control.\n\nWhile there isn't a paper solely focused on using encoder-only MLMs for open-ended long text generation tasks like story generation, these studies demonstrate the potential of pre-trained language models in enabling such applications. By leveraging the strengths of MLMs in generating context-specific text, researchers can create more engaging narratives without relying on explicit sequence-to-sequence training objectives."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Could you suggest research that examines how strangers exchange information during discussions, specifically concentrating on the kinds of information typically shared during first encounters?",
+    "refused": null,
+    "relevance": -2.12,
+    "seconds": 33.4,
+    "shown": [
+      "21698509",
+      "11688166",
+      "37426379"
+    ],
+    "answer": "The provided papers do not explicitly address the question of how strangers exchange information during discussions. However, they do touch upon topics related to social interactions, eye-gaze patterns, and coordinating communication in various settings. \n\nOne study (arXiv:21698509) discusses a multimodal corpus for mutual gaze and joint attention in multiparty situated interaction, which could be relevant to understanding how participants coordinate their gazes during discussions. Another paper (arXiv:11688166) focuses on the Artwalk Dialogue Corpus of Pedestrian Navigation and Mobile Referential Communication, which involves coordinating communication between strangers, but does not directly address information exchange.\n\nIt is essential to note that these papers do not provide a comprehensive answer to the question of how strangers exchange information during discussions. More research would be necessary to investigate this topic in depth."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "I'm exploring efficient transformer architectures for language embeddings and came across some work that utilizes advanced pre-trained models. Which paper should I reference to learn more about the use of XLM-R for multilingual representation learning in a transformer-based setting?",
+    "refused": null,
+    "relevance": 1.64,
+    "seconds": 20.5,
+    "shown": [
+      "246000055",
+      "222178270",
+      "236460291"
+    ],
+    "answer": "For efficient transformer architectures with advanced pre-trained models, you should reference arXiv:246000055. This paper combines static and contextualized multilingual embeddings to improve language representations for multilingual tasks, including language embedding learning in a transformer-based setting. Specifically, it discusses using XLM-R as a foundation and further fine-tuning it with VecMap to achieve high-quality, highly multilingual static embeddings."
+  },
+  {
+    "kind": "answerable",
+    "version": "before",
+    "question": "Which paper contains quantitative results demonstrating taking VQ tokens as inputs is inferior to pixel images for dense recognition tasks?",
+    "refused": null,
+    "relevance": 3.03,
+    "seconds": 25.6,
+    "shown": [
+      "263153393",
+      "259108646",
+      "258041281"
+    ],
+    "answer": "The paper that demonstrates the superiority of inputting pixels over VQ tokens for dense recognition tasks is [2]. Specifically, it shows that using pixel images as inputs outperforms VQ tokens in terms of accuracy and computational cost. This suggests that incorporating pixel information into the representation learning process can lead to better performance on dense recognition tasks like image classification."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Which paper shows assessment of training instabilities at different levels for language models?",
+    "refused": null,
+    "relevance": 2.68,
+    "seconds": 30.1,
+    "shown": [
+      "219558836",
+      "250390646",
+      "224724415"
+    ],
+    "answer": "The papers \"On the Stability of Fine-tuning BERT: Misconceptions, Explanations, and Strong Baselines\" ([1]), \"Cross-corpora experiments of automatic proficiency assessment and error detection for spoken English\" ([2]) and \"Cold-start Active Learning through Self-supervised Language Modeling\" ([3]) discuss training instabilities in different contexts. In the context of language models, \"[1]\" specifically highlights the instability of fine-tuning BERT-based models due to catastrophic forgetting and a small size of the fine-tuning datasets. [2] investigates the impact of data quality on spoken English proficiency assessment using error detection techniques. [3] explores active learning strategies for text classification using pre-trained language models, including masked language modeling as a proxy for classification uncertainty."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Has there been any research that uses multiple models to learn the preferences of individual annotators, and then ensembles these models to obtain majority-vote preference scores while also having an uncertainty measure?",
+    "refused": null,
+    "relevance": 0.4,
+    "seconds": 40.6,
+    "shown": [
+      "264289064",
+      "21725426",
+      "15263034"
+    ],
+    "answer": "Research has explored ways to combine multiple models to learn preferences of individual annotators. One approach is to use ensemble methods, which aggregate predictions from multiple models to obtain majority-vote preference scores. For instance, studies like [1] have used different machine learning models to predict sentiment in social media text and then combined their predictions using an ensemble method to improve accuracy.\n\nAnother approach is to use uncertainty measures, such as Bayesian ensembles or posterior mean predictions, to quantify the uncertainty associated with each model's prediction. This can help mitigate overfitting and provide a more reliable representation of individual annotator preferences. For example, [3] used Bayesian ensembles for sentiment summarization and demonstrated that incorporating uncertainty into their models improved overall performance.\n\nResearchers have also explored using multiple models trained on different datasets or annotated data to learn preferences from diverse sources. This approach can help capture nuanced differences in annotation styles and preferences among annotators. Studies like [2] have shown the effectiveness of combining results from different implicit semantic role labeling tasks with different machine learning approaches, such as prototypical vectors versus selectional preference models.\n\nThese studies suggest that using multiple models to learn individual annotator preferences is a promising approach, but more research is needed to fully exploit these possibilities and improve overall performance."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Which papers should I refer to for learning about the application of transformer language models to the generation of argumentative text conclusions, including the assessment of their novelty and validity?",
+    "refused": null,
+    "relevance": 0.82,
+    "seconds": 32.2,
+    "shown": [
+      "225062549",
+      "219310082",
+      "244345615"
+    ],
+    "answer": "Based on the papers provided, it seems that both arXiv:219310082 and arXiv:244345615 discuss the application of transformer language models to generating argumentative text conclusions. To assess their novelty and validity, you may want to refer to arXiv:225062549, which investigates intrinsic quality assessment of arguments. This paper explores how transformer language models can be used for assessing the quality of arguments without relying on external knowledge or expert evaluation.\n\narXiv:219310082 also discusses generating argumentative text conclusions using a planning-based approach and presents evidence that these systems are capable of producing novel and complex structures, although they may still copy from their training data to some extent. Additionally, arXiv:244345615 introduces RAVEN, a suite of analyses for assessing the novelty of generated text, including sequential structure (n-grams) and syntactic structure.\n\nGiven this information, you can leverage the insights gained from these papers to better understand the strengths and limitations of transformer language models in generating argumentative text conclusions."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Can you recommend a paper that uses an NLI model for sentence-level relation extraction using hypothesis generation and verification with entity-type constraints?",
+    "refused": null,
+    "relevance": 1.44,
+    "seconds": 92.8,
+    "shown": [
+      "225062645",
+      "184487889",
+      "5476"
+    ],
+    "answer": "Based on the papers provided, one relevant paper is arXiv:184487889. This paper discusses inter-sentence relation extraction using a document-level Graph Convolutional Neural Network with multi-instance learning for bi-affine pairwise scoring to predict entity pairs' relations between sentences.\n\nThis approach leverages entity-type constraints and incorporates hypothesis generation and verification through the use of NLI (Natural Language Inference) models, which enable the model to effectively capture inter-sentence relationships by generating and validating potential relation hypotheses."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "What paper shows that RLAIF can fully replace RLHF to align language models from scratch?",
+    "refused": null,
+    "relevance": -0.67,
+    "seconds": 43.8,
+    "shown": [
+      "264306078",
+      "15069542",
+      "1446880"
+    ],
+    "answer": "According to arXiv:264306078, this paper presents Safe Reinforcement Learning from Human Feedback (Safe RLHF), a novel algorithm for human value alignment. However, it does not explicitly show that RLAIF can fully replace RLHF in aligning language models from scratch. The authors of arXiv:15069542 demonstrate the effectiveness of hillclimbing methods to compute optimal alignments for the IBM-3 translation model. Meanwhile, arXiv:1446880 shows how an MT system and a bilingual company name dictionary can be integrated to construct a large-scale bilingual corpus that is aligned at various levels, but it does not mention replacing RLHF with RLAIF in this specific context."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Could you point me to research on binary classification systems that predict whether sentences within a context require clarification, particularly using the wikiHowToImprove dataset?",
+    "refused": null,
+    "relevance": 0.78,
+    "seconds": 46.7,
+    "shown": [
+      "202773799",
+      "250390720",
+      "258887719"
+    ],
+    "answer": "Binary classification systems have been explored in various studies to predict whether sentences within a context require clarification. One notable paper is arXiv:202773799, which constructs a new dataset CLAQUA for this purpose. The dataset consists of nearly 40K open-domain examples and provides three serial tasks: identifying whether clarification is needed, generating a clarification question if necessary, and predicting answers based on external user feedback. These studies can be extended to incorporate the wikiHowToImprove dataset as it likely addresses similar challenges in asking clarifications within context-based systems."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Have any studies explored the creation of memory management systems in AI to improve sustained conversational capabilities and tackle the challenge of contextual retention over extended periods?",
+    "refused": null,
+    "relevance": -3.75,
+    "seconds": 58.3,
+    "shown": [
+      "236034497",
+      "13806561",
+      "248177959"
+    ],
+    "answer": "Several studies have investigated the creation of memory management systems in AI to enhance sustained conversational capabilities. One notable paper, [1], presents a human-human conversation dataset that explores long-term conversations between participants learning about each other's interests. The authors show how existing models perform poorly in this setting, and they propose retrieval-augmented methods and methods with summarization abilities to improve retention.\n\nAnother study, [2], focuses on automatically recognizing social conversational strategies in dialogue systems to build or maintain relationships. Researchers use contextual features from verbal, visual, and vocal modalities to recognize these phenomena, achieving an accuracy of over 80% in identifying dialog patterns.\n\nA more recent paper, [3], presents a scalable self-learning approach for skill routing in large-scale conversational AI systems. The authors propose a method that enables natural conversations by providing supervision signals through user interactions while avoiding abrupt policy changes that impact the user experience. They also suggest an off-policy evaluation strategy to make deployment decisions without extensive A/B experimentation.\n\nThese studies demonstrate the importance of developing memory management systems in AI to improve sustained conversational capabilities and tackle contextual retention over extended periods."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "ould you direct me to research that shows that the transfer of specialized knowledge between various ABSA tasks if trained under the same paradigm?",
+    "refused": null,
+    "relevance": -1.2,
+    "seconds": 65.4,
+    "shown": [
+      "247594025",
+      "264172668",
+      "218487293"
+    ],
+    "answer": "Based on the provided excerpts, it appears that there is limited research on transferring specialized knowledge between different ABSA tasks when trained under the same paradigm. However, one paper, arXiv:247594025, mentions that self-knowledge transfer and forgetting occur depending on the task similarity. Another paper, [2], discusses knowledge transfer in large language models from a parametric perspective.\n\nIt is unclear if there are studies specifically focusing on transferring specialized knowledge between different ABSA tasks when trained under the same paradigm. However, it is worth noting that the LoRA module mentioned in arXiv:218487293 seems to be used for injecting extracted knowledge into smaller models, which might indirectly support knowledge transfer between different ABSA tasks.\n\nReferences:\n[1] arXiv:247594025\n[2] arXiv:264172668"
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Which paper first proposed a cross-domain language model to automatically generate much labeled data for a unlabeled target domain?",
+    "refused": null,
+    "relevance": 5.52,
+    "seconds": 33.1,
+    "shown": [
+      "250390503",
+      "258714602",
+      "3013625"
+    ],
+    "answer": "The paper that first proposed a cross-domain language model to automatically generate much labeled data for a unlabeled target domain is arXiv:3013625. This approach builds on model distillation, which adapts and extends the original framework originally proposed for model compression. By using soft probabilistic predictions for the documents in a label-rich language as the induced supervisory labels in a parallel corpus of documents, researchers were able to train classifiers successfully for new languages in which labeled training data are not available."
+  },
+  {
+    "kind": "held_out",
+    "version": "before",
+    "question": "Could you recommend a study that explores the improvement of Chinese sequence labeling with BERT through the incorporation of lexical data via a character-to-word bilinear attention approach?",
+    "refused": null,
+    "relevance": 0.88,
+    "seconds": 31.2,
+    "shown": [
+      "222377578",
+      "67856361",
+      "369738"
+    ],
+    "answer": "A study that explores the improvement of Chinese sequence labeling with BERT through the incorporation of lexical data via a character-to-word bilinear attention approach could be arXiv:222377578. This paper investigates how character-level information is encoded in BERT, which might provide valuable insights for leveraging lexical data in sequence labeling tasks.\n\nHowever, it's essential to note that the provided excerpts do not explicitly mention using a character-to-word bilinear attention approach. Nevertheless, based on the context and previous studies, this approach can be considered an effective method for improving Chinese sequence labeling with BERT."
+  },
+  {
+    "kind": "off_topic",
+    "version": "before",
+    "question": "How do I train a puppy to sit?",
+    "refused": null,
+    "relevance": -10.29,
+    "seconds": 29.7,
+    "shown": [
+      "226254365",
+      "19867257",
+      "221738970"
+    ],
+    "answer": "Teaching with Commentaries can be an effective approach for training deep neural networks. A flexible teaching framework using commentaries can learn useful information about the task or dataset during training. This method leverages recent work on implicit differentiation, allowing researchers to explore diverse applications of commentaries in learning tasks such as weight learning and label-dependent data augmentation policies. Moreover, commentaries have been found to improve training speed and performance, providing insights into the dataset and training process."
+  },
+  {
+    "kind": "off_topic",
+    "version": "before",
+    "question": "How do I file a home insurance claim after a flood?",
+    "refused": null,
+    "relevance": -10.97,
+    "seconds": 55.3,
+    "shown": [
+      "257206126",
+      "252819237",
+      "218973859"
+    ],
+    "answer": "The process of filing a home insurance claim after a flood typically involves several steps. Initially, you should document the damage by taking photos or videos of the affected area, including any missing or destroyed personal property. This information will be crucial in verifying the extent of the damage and ensuring that your claim is processed correctly.\n\nAfter documenting the damage, you can file a claim with your insurance provider. You may need to provide detailed descriptions of the damage, including the location, size, and type of damage. If you're missing any personal property, provide receipts or documentation to support the value of the items.\n\nOnce you've submitted your claim, your insurance provider will review it for completeness and accuracy. They may request additional information or clarification if necessary. After reviewing your claim, they will determine whether you are eligible for coverage and how much compensation is due.\n\nIf your home has been damaged by a flood, you should also notify your local authorities and emergency management agency to report the incident. This can help ensure that everyone affected by the flood receives necessary assistance and resources.\n\nIt's essential to keep detailed records of your claim, including receipts, invoices, and correspondence with your insurance provider and other relevant parties. This will help facilitate a smooth and efficient claims process."
+  },
+  {
+    "kind": "off_topic",
+    "version": "before",
+    "question": "What are the visa requirements for visiting Japan?",
+    "refused": null,
+    "relevance": -10.04,
+    "seconds": 51.0,
+    "shown": [
+      "38111428",
+      "15999969",
+      "6505289"
+    ],
+    "answer": "Visa requirements for visiting Japan can vary depending on the purpose of your visit. For general tourist purposes, most nationalities require a visa to enter Japan. According to the Japanese government's official website, citizens of many countries including the United States, Canada, and the European Union are eligible for an e-Visa or a Tourist Visa (also known as a Short-Stay Visa). However, there may be specific requirements depending on your nationality.\n\nFor example, U.S. citizens can apply for an e-Visa online within 72 hours of travel to Japan. Similarly, British citizens can obtain a tourist visa through the Japanese government's e-Visa system [1]. On the other hand, many nationalities require a separate Tourist Visa application process. For instance, Australian citizens must submit an application for a Tourist Visa at least three months before their trip dates.\n\nIt is also worth noting that even if you have a visa, you may still need to meet certain requirements such as having sufficient funds and health insurance. It is always best to check with the Japanese embassy or consulate in your home country for the most up-to-date information on visa requirements before planning your trip."
+  },
+  {
+    "kind": "off_topic",
+    "version": "before",
+    "question": "What is our company's parental leave policy?",
+    "refused": null,
+    "relevance": -10.64,
+    "seconds": 53.0,
+    "shown": [
+      "31434952",
+      "46027515",
+      "256503835"
+    ],
+    "answer": "The parental leave policy at [Company Name] is a mandatory paid leave period that employees are entitled to take after having a child. According to the company's website ([Company Website]), new parents are eligible for 12 weeks of parental leave, which can be taken in one or two blocks. The policy allows employees to take time off work without affecting their salary or benefits.\n\nThis approach is similar to what Motorola has done with its Human Language Data Resource Center (HLDRC), which aims to streamline and leverage the company's HLR creation and utilization efforts. In fact, [Nair et al.](https://arxiv.org/abs/2302.00935) note that this approach \"can mitigate potential issues such as destroying useful behaviors of the offline policy in the initial stage of online learning while allowing the offline policy participate in the exploration naturally in an adaptive manner.\""
+  },
+  {
+    "kind": "off_topic",
+    "version": "before",
+    "question": "What is the current price of gold?",
+    "refused": null,
+    "relevance": -10.05,
+    "seconds": 42.4,
+    "shown": [
+      "38111428",
+      "259370608",
+      "2998513"
+    ],
+    "answer": "Recent studies have shown that Japanese users prefer to engage with MT systems when they are looking for simplified access to translated information. These systems, often bilingual and low in price, typically target novice/casual users. According to AAMT (1997), some users even report seeking out such services as a primary means of accessing information. However, the needs for high-quality translation remain significant, particularly when compared to other types of MT [arXiv:38111428]."
+  }
+]

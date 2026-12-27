@@ -3,10 +3,11 @@
 import copy
 import logging
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from opensearchpy import OpenSearch
 from opensearchpy.exceptions import NotFoundError, RequestError
+from src.auth import readable_groups
 from src.config import Settings
 from src.exceptions import SearchUnavailableError
 
@@ -76,6 +77,8 @@ class OpenSearchClient:
             hybrid_index = True
         else:
             hybrid_index = self._create_hybrid_index()
+            if not hybrid_index:
+                self._warn_if_mapping_outdated()
         return {"hybrid_index": hybrid_index, "rrf_pipeline": self._create_rrf_pipeline(force)}
 
     # ------------------------------------------------------------------
@@ -107,6 +110,14 @@ class OpenSearchClient:
                 raise
         self.client.indices.update_aliases(body={"actions": [{"add": {"index": initial, "alias": self.index_name}}]})
         return True
+
+    def _warn_if_mapping_outdated(self) -> None:
+        """An index built before access control has no ``allowed_groups``, so every
+        filtered search on it finds nothing or fails. Say so instead of looking empty."""
+        mappings = self.client.indices.get_mapping(index=self.index_name)
+        for name, body in mappings.items():
+            if "allowed_groups" not in body["mappings"].get("properties", {}):
+                logger.error(f"Index {name} predates access control: run arxiv_reindex_all with recreate_index")
 
     def create_physical_index(self) -> str:
         """Create a new, empty physical index (not yet behind the alias) and return its name."""
@@ -194,43 +205,61 @@ class OpenSearchClient:
         return True
 
     def search_papers(
-        self, query: str, size: int = 10, from_: int = 0, categories: Optional[List[str]] = None, latest: bool = True
+        self,
+        query: str,
+        size: int = 10,
+        from_: int = 0,
+        categories: Optional[List[str]] = None,
+        latest: bool = True,
+        groups: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
-        """BM25 search for papers."""
-        return self._search_bm25_only(query=query, size=size, from_=from_, categories=categories, latest=latest)
+        """BM25 search. ``groups`` as in ``search_unified``."""
+        return self._search_bm25_only(
+            query=query, size=size, from_=from_, categories=categories, latest=latest, groups=readable_groups(groups)
+        )
 
     def search_chunks_vector(
-        self, query_embedding: List[float], size: int = 10, categories: Optional[List[str]] = None
+        self,
+        query_embedding: List[float],
+        size: int = 10,
+        categories: Optional[List[str]] = None,
+        groups: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
-        """Pure vector search on chunks.
-
-        :param query_embedding: Query embedding vector
-        :param size: Number of results
-        :param categories: Optional category filter
-        :returns: Search results
-        """
+        """Vector search only. ``groups`` as in ``search_unified``."""
+        filters = QueryBuilder(query="", categories=categories, groups=readable_groups(groups)).build_filters()
+        body = {
+            "size": size,
+            "query": {
+                "knn": {"embedding": {"vector": query_embedding, "k": size, "filter": {"bool": {"filter": filters}}}}
+            },
+            "_source": {"excludes": ["embedding"]},
+        }
         try:
-            # Build filter
-            filter_clause = []
-            if categories:
-                filter_clause.append({"terms": {"categories": categories}})
-
-            search_body = {
-                "size": size,
-                "query": {"knn": {"embedding": {"vector": query_embedding, "k": size}}},
-                "_source": {"excludes": ["embedding"]},
-            }
-
-            if filter_clause:
-                search_body["query"] = {"bool": {"must": [search_body["query"]], "filter": filter_clause}}
-
-            response = self.client.search(index=self.index_name, body=search_body)
-
-            return {"total": response["hits"]["total"]["value"], "hits": [self._hit_to_chunk(hit) for hit in response["hits"]["hits"]]}
-
+            response = self.client.search(index=self.index_name, body=body)
         except Exception as e:
-            logger.exception(f"Vector search error: {e}")
-            return {"total": 0, "hits": []}
+            raise SearchUnavailableError(f"Vector search failed: {e}") from e
+        return {"total": response["hits"]["total"]["value"], "hits": [self._hit_to_chunk(hit) for hit in response["hits"]["hits"]]}
+
+    def search_chunks_hybrid(
+        self,
+        query: str,
+        query_embedding: List[float],
+        size: int = 10,
+        categories: Optional[List[str]] = None,
+        min_score: float = 0.0,
+        from_: int = 0,
+        groups: Optional[Iterable[str]] = None,
+    ) -> Dict[str, Any]:
+        """Hybrid search. ``groups`` as in ``search_unified``."""
+        return self._search_hybrid_native(
+            query=query,
+            query_embedding=query_embedding,
+            size=size,
+            from_=from_,
+            categories=categories,
+            min_score=min_score,
+            groups=readable_groups(groups),
+        )
 
     def search_unified(
         self,
@@ -242,6 +271,7 @@ class OpenSearchClient:
         latest: bool = False,
         use_hybrid: bool = True,
         min_score: float = 0.0,
+        groups: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
         """Unified search method supporting BM25, vector, and hybrid modes.
 
@@ -253,14 +283,17 @@ class OpenSearchClient:
         :param latest: Sort by date instead of relevance
         :param use_hybrid: If True and embedding provided, use hybrid search
         :param min_score: Minimum score threshold
+        :param groups: The caller's groups. Only documents readable by one of them, or
+            by "public", are searched; omitting it searches public documents only.
         :returns: Search results
         :raises SearchUnavailableError: if the cluster cannot answer
         """
+        groups = readable_groups(groups)
         try:
             # If no embedding provided or hybrid disabled, use BM25 only
             if not query_embedding or not use_hybrid:
                 return self._search_bm25_only(
-                    query=query, size=size, from_=from_, categories=categories, latest=latest, min_score=min_score
+                    query=query, size=size, from_=from_, categories=categories, latest=latest, min_score=min_score, groups=groups
                 )
 
             # Use native OpenSearch hybrid search with RRF pipeline
@@ -271,6 +304,7 @@ class OpenSearchClient:
                 from_=from_,
                 categories=categories,
                 min_score=min_score,
+                groups=groups,
             )
 
         except Exception as e:
@@ -279,12 +313,19 @@ class OpenSearchClient:
             raise SearchUnavailableError(f"Search failed: {e}") from e
 
     def _search_bm25_only(
-        self, query: str, size: int, from_: int, categories: Optional[List[str]], latest: bool, min_score: float = 0.0
+        self,
+        query: str,
+        size: int,
+        from_: int,
+        categories: Optional[List[str]],
+        latest: bool,
+        groups: List[str],
+        min_score: float = 0.0,
     ) -> Dict[str, Any]:
         """Pure BM25 search. ``min_score`` is applied by OpenSearch, so it filters
         both the hits and the reported total."""
         search_body = QueryBuilder(
-            query=query, size=size, from_=from_, categories=categories, latest_papers=latest, search_chunks=True
+            query=query, size=size, from_=from_, categories=categories, latest_papers=latest, search_chunks=True, groups=groups
         ).build()
         if min_score > 0:
             search_body["min_score"] = min_score
@@ -310,6 +351,7 @@ class OpenSearchClient:
         size: int,
         categories: Optional[List[str]],
         min_score: float,
+        groups: List[str],
         from_: int = 0,
     ) -> Dict[str, Any]:
         """Native OpenSearch hybrid search with RRF pipeline.
@@ -327,15 +369,19 @@ class OpenSearchClient:
             return {"total": 0, "hits": []}
 
         builder = QueryBuilder(
-            query=query, size=candidate_depth, from_=0, categories=categories, latest_papers=False, search_chunks=True
+            query=query, size=candidate_depth, from_=0, categories=categories, latest_papers=False, search_chunks=True, groups=groups
         )
         bm25_search_body = builder.build()
 
         bm25_query = bm25_search_body["query"]
 
+        # The two halves are independent searches, so each needs the filters: a filter
+        # on the BM25 half alone lets the vector half return anything.
+        knn = {"vector": query_embedding, "k": candidate_depth, "filter": {"bool": {"filter": builder.build_filters()}}}
+
         hybrid_query = {
             "hybrid": {
-                "queries": [bm25_query, {"knn": {"embedding": {"vector": query_embedding, "k": candidate_depth}}}],
+                "queries": [bm25_query, {"knn": {"embedding": knn}}],
                 "pagination_depth": candidate_depth,
             }
         }
@@ -373,25 +419,6 @@ class OpenSearchClient:
             f"(from={from_}, total={results['total']}, min_score={min_score})"
         )
         return results
-
-    def search_chunks_hybrid(
-        self,
-        query: str,
-        query_embedding: List[float],
-        size: int = 10,
-        categories: Optional[List[str]] = None,
-        min_score: float = 0.0,
-        from_: int = 0,
-    ) -> Dict[str, Any]:
-        """Hybrid search combining BM25 and vector similarity using native RRF."""
-        return self._search_hybrid_native(
-            query=query,
-            query_embedding=query_embedding,
-            size=size,
-            from_=from_,
-            categories=categories,
-            min_score=min_score,
-        )
 
     def index_chunk(self, chunk_data: Dict[str, Any], embedding: List[float]) -> bool:
         """Index a single chunk with its embedding.
@@ -455,8 +482,31 @@ class OpenSearchClient:
         logger.info(f"Bulk indexed {success} chunks, {len(errors)} failed")
         return {"success": success, "failed": len(errors), "ids": [action["_id"] for action in actions]}
 
+    def set_paper_groups(self, arxiv_id: str, groups: List[str]) -> int:
+        """Change who can read a paper's chunks, effective when this returns.
+
+        :returns: Number of chunks updated
+        :raises: on any error or write conflict, so a failed revocation is never silent
+        """
+        self.refresh_index()  # update_by_query only sees refreshed chunks
+        response = self.client.update_by_query(
+            index=self.index_name,
+            body={
+                "query": {"term": {"arxiv_id": arxiv_id}},
+                "script": {"source": "ctx._source.allowed_groups = params.groups", "params": {"groups": groups}},
+            },
+            refresh=True,
+        )
+        if response.get("failures"):
+            raise RuntimeError(f"Access change for {arxiv_id} was only partly applied: {response['failures'][:3]}")
+        return response.get("updated", 0)
+
     def delete_stale_paper_chunks(self, arxiv_id: str, keep_ids: List[str], refresh: bool = False) -> int:
-        """Delete a paper's chunks whose document ID is not in ``keep_ids``.
+        """Delete a paper's chunks whose document ID is not in ``keep_ids``."""
+        return self.delete_stale_chunks([arxiv_id], keep_ids, refresh)
+
+    def delete_stale_chunks(self, arxiv_ids: List[str], keep_ids: List[str], refresh: bool = False) -> int:
+        """Delete these papers' chunks whose document ID is not in ``keep_ids``.
 
         Called after a paper's new chunks are written, this removes chunks left over
         from an earlier, longer version of the paper and legacy chunks indexed under
@@ -468,13 +518,13 @@ class OpenSearchClient:
         """
         # Chunks indexed before IDs were normalized carry a versioned arxiv_id
         # ("2401.00001v1"); match those too so they are replaced, not duplicated.
-        same_paper = {
+        same_papers = {
             "bool": {
-                "should": [{"term": {"arxiv_id": arxiv_id}}, {"prefix": {"arxiv_id": f"{arxiv_id}v"}}],
+                "should": [{"terms": {"arxiv_id": arxiv_ids}}] + [{"prefix": {"arxiv_id": f"{i}v"}} for i in arxiv_ids],
                 "minimum_should_match": 1,
             }
         }
-        query: Dict[str, Any] = {"bool": {"filter": [same_paper]}}
+        query: Dict[str, Any] = {"bool": {"filter": [same_papers]}}
         if keep_ids:
             query["bool"]["must_not"] = [{"ids": {"values": keep_ids}}]
 
@@ -483,7 +533,7 @@ class OpenSearchClient:
         )
         deleted = response.get("deleted", 0)
         if deleted:
-            logger.info(f"Deleted {deleted} stale chunks for paper {arxiv_id}")
+            logger.info(f"Deleted {deleted} stale chunks for {len(arxiv_ids)} paper(s)")
         return deleted
 
     def refresh_index(self) -> None:

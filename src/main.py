@@ -13,6 +13,7 @@ from src.services.embeddings.factory import make_embeddings_client
 from src.services.langfuse.factory import make_langfuse_tracer
 from src.services.ollama.factory import make_ollama_client
 from src.services.opensearch.factory import make_opensearch_client
+from src.services.reranker.client import make_reranker
 
 logging.basicConfig(
     level=logging.INFO,
@@ -51,6 +52,7 @@ async def lifespan(app: FastAPI):
     _prepare_search_index(app.state.opensearch_client)
 
     app.state.embeddings_service = make_embeddings_client(settings, required=False)
+    app.state.reranker = make_reranker(settings)
     app.state.ollama_client = make_ollama_client()
     app.state.langfuse_tracer = make_langfuse_tracer()
     app.state.cache_client = await make_cache_client(settings)

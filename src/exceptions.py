@@ -81,6 +81,10 @@ class PipelineException(MetadataFetchingException):
     """Exception raised during pipeline execution."""
 
 
+class InvalidCredentials(Exception):
+    """The caller sent credentials that are not valid."""
+
+
 class LLMException(Exception):
     """Base exception for LLM-related errors."""
 

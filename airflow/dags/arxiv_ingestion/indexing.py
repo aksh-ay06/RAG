@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from typing import Callable, Optional
 
 from src.config import get_settings
 from src.db.factory import make_database
@@ -10,10 +11,9 @@ from src.services.opensearch.factory import make_opensearch_client_fresh
 
 logger = logging.getLogger(__name__)
 
-# Upper bound on papers indexed per run. Anything left over stays pending and is
-# picked up by the next run, so a large backlog (e.g. the first run after
-# deploying the watermark) drains over several runs instead of one huge task.
-MAX_PAPERS_PER_RUN = 200
+# Papers loaded from PostgreSQL at a time (full texts are large). Runs repeat this until
+# nothing is pending or INDEXING__MAX_PAPERS_PER_RUN is reached.
+LOAD_BATCH_SIZE = 200
 
 
 def _paper_to_index_doc(paper) -> dict:
@@ -24,6 +24,7 @@ def _paper_to_index_doc(paper) -> dict:
         "authors": paper.authors,
         "abstract": paper.abstract,
         "categories": paper.categories,
+        "allowed_groups": paper.allowed_groups,
         "published_date": paper.published_date,
         "raw_text": paper.raw_text,
         "sections": paper.sections,
@@ -43,11 +44,11 @@ def _empty_stats() -> dict:
     }
 
 
-async def index_pending_papers(session, indexing_service, limit: int = MAX_PAPERS_PER_RUN) -> dict:
+async def index_pending_papers(session, indexing_service, limit: int = LOAD_BATCH_SIZE, papers_per_batch: int = 50) -> dict:
     """Index every paper whose current version is not yet in OpenSearch.
 
-    Each paper is marked indexed (and committed) only after its chunks are fully
-    written, so a crash or failure part-way through loses no progress and leaves
+    Papers are marked indexed (and committed, per batch) only after their chunks are
+    fully written, so a crash or failure part-way through loses no progress and leaves
     failed papers pending for the next run. Indexing is idempotent, so re-processing
     a paper that was written but not yet marked is harmless.
     """
@@ -62,31 +63,57 @@ async def index_pending_papers(session, indexing_service, limit: int = MAX_PAPER
     logger.info(f"Indexing {len(papers)} pending papers for hybrid search")
 
     try:
-        for paper in papers:
-            indexed_version = paper.version  # the version we are about to index
-            result = await indexing_service.index_paper(_paper_to_index_doc(paper))
+        for start in range(0, len(papers), papers_per_batch):
+            batch = papers[start : start + papers_per_batch]
+            versions = {paper.id: paper.version for paper in batch}  # the versions we are about to index
+            results = await indexing_service.index_papers([_paper_to_index_doc(paper) for paper in batch])
 
-            stats["papers_processed"] += 1
-            stats["total_chunks_created"] += result["chunks_created"]
-            stats["total_chunks_indexed"] += result["chunks_indexed"]
-            stats["total_embeddings_generated"] += result["embeddings_generated"]
-            stats["total_stale_chunks_deleted"] += result["stale_chunks_deleted"]
-            stats["total_errors"] += result["errors"]
+            for paper in batch:
+                result = results[paper.arxiv_id]
+                stats["papers_processed"] += 1
+                stats["total_chunks_created"] += result["chunks_created"]
+                stats["total_chunks_indexed"] += result["chunks_indexed"]
+                stats["total_embeddings_generated"] += result["embeddings_generated"]
+                stats["total_stale_chunks_deleted"] += result["stale_chunks_deleted"]
+                stats["total_errors"] += result["errors"]
 
-            if result["errors"]:
-                stats["failed_arxiv_ids"].append(paper.arxiv_id)
-                continue
-
-            if repo.mark_indexed(paper.id, indexed_version):
-                stats["papers_marked_indexed"] += 1
-            else:
-                logger.info(f"Paper {paper.arxiv_id} changed while indexing; it stays pending for the next run")
+                if result["errors"]:
+                    stats["failed_arxiv_ids"].append(paper.arxiv_id)
+                elif repo.mark_indexed(paper.id, versions[paper.id]):
+                    stats["papers_marked_indexed"] += 1
+                else:
+                    logger.info(f"Paper {paper.arxiv_id} changed while indexing; it stays pending for the next run")
             session.commit()
     finally:
         indexing_service.refresh_index()
         await indexing_service.embeddings_client.close()
 
     return stats
+
+
+async def drain_pending(
+    session, make_indexing_service: Callable, batch_size: int = LOAD_BATCH_SIZE, max_papers: Optional[int] = None
+) -> dict:
+    """Index pending papers batch by batch until none are left, ``max_papers`` have been
+    processed, or a batch makes no progress.
+
+    Papers that keep failing stay pending (the next scheduled run retries them);
+    stopping on a batch that marks nothing keeps them from looping forever.
+    """
+    totals = {"batches": 0, **_empty_stats()}
+    papers_per_batch = get_settings().indexing.papers_per_batch
+    while max_papers is None or totals["papers_processed"] < max_papers:
+        limit = batch_size if max_papers is None else min(batch_size, max_papers - totals["papers_processed"])
+        stats = await index_pending_papers(session, make_indexing_service(), limit=limit, papers_per_batch=papers_per_batch)
+        totals["batches"] += 1
+        for key, value in stats.items():
+            totals[key] += value
+        session.expunge_all()  # do not keep every full text of the run in memory
+        if stats["papers_processed"] == 0 or stats["papers_marked_indexed"] == 0:
+            break
+        logger.info(f"Indexing progress: {totals['papers_marked_indexed']} papers so far")
+    totals["failed_arxiv_ids"] = list(dict.fromkeys(totals["failed_arxiv_ids"]))
+    return totals
 
 
 def index_papers_hybrid(**context):
@@ -103,7 +130,9 @@ def index_papers_hybrid(**context):
     database = make_database()
     try:
         with database.get_session() as session:
-            stats = asyncio.run(index_pending_papers(session, make_hybrid_indexing_service()))
+            stats = asyncio.run(
+                drain_pending(session, make_hybrid_indexing_service, max_papers=get_settings().indexing.max_papers_per_run)
+            )
     finally:
         database.teardown()
 
@@ -126,7 +155,7 @@ def index_papers_hybrid(**context):
     # Individual failures stay pending and are retried next run. If nothing at all
     # succeeded, the cause is likely systemic (embeddings API or OpenSearch down),
     # so fail the task loudly instead of reporting success.
-    if stats["papers_processed"] and len(stats["failed_arxiv_ids"]) == stats["papers_processed"]:
+    if stats["failed_arxiv_ids"] and not stats["papers_marked_indexed"]:
         raise RuntimeError(
             f"All {stats['papers_processed']} papers failed to index: {stats['failed_arxiv_ids'][:10]}"
         )

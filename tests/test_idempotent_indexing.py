@@ -35,12 +35,12 @@ class InMemoryCluster:
     def delete_by_query(self, index, body, refresh=False, conflicts=None):
         query = body["query"]["bool"]
         should = query["filter"][0]["bool"]["should"]
-        exact = next(c["term"]["arxiv_id"] for c in should if "term" in c)
-        prefix = next(c["prefix"]["arxiv_id"] for c in should if "prefix" in c)
+        exact = next(c["terms"]["arxiv_id"] for c in should if "terms" in c)
+        prefixes = tuple(c["prefix"]["arxiv_id"] for c in should if "prefix" in c)
         keep = set(query["must_not"][0]["ids"]["values"]) if "must_not" in query else set()
 
         def same_paper(doc):
-            return doc["arxiv_id"] == exact or doc["arxiv_id"].startswith(prefix)
+            return doc["arxiv_id"] in exact or doc["arxiv_id"].startswith(prefixes)
 
         doomed = [i for i, d in self.docs.items() if same_paper(d) and i not in keep]
         for doc_id in doomed:
@@ -163,3 +163,45 @@ async def test_partial_write_does_not_delete_stale_chunks(cluster):
     assert stats["errors"] == 1
     # Old chunks beyond the new length are still present: nothing was deleted.
     assert len(cluster.ids_for("2401.00001")) == old["chunks_created"]
+
+
+# ---------------------------------------------------------------------------
+# Batches
+# ---------------------------------------------------------------------------
+
+
+async def test_batch_indexes_like_single_papers_with_one_embedding_call(cluster):
+    single, batch = make_service(cluster), make_service(cluster)
+    papers = [paper(f"2401.0000{i}") for i in range(3)]
+    for p in papers:
+        await single.index_paper(p)
+    expected = dict(cluster.docs)
+    cluster.docs.clear()
+
+    stats = await batch.index_papers(papers)
+
+    assert cluster.docs == expected
+    assert batch.embeddings_client.embed_passages.await_count == 1
+    assert {i: s["errors"] for i, s in stats.items()} == {p["arxiv_id"]: 0 for p in papers}
+
+
+async def test_one_bad_paper_does_not_hold_back_its_batch(cluster):
+    service = make_service(cluster)
+    cluster.fail_ids = {"2401.00001:0"}
+
+    stats = await service.index_papers([paper("2401.00001"), paper("2401.00002")])
+
+    assert stats["2401.00001"]["errors"] == 1
+    assert stats["2401.00002"]["errors"] == 0
+
+
+async def test_paper_is_searchable_by_abstract_until_its_pdf_is_parsed(cluster):
+    """Regression: a paper without PDF text produced no chunks but was marked indexed,
+    so with 50 PDFs per run most of a large corpus could not be found."""
+    service = make_service(cluster)
+
+    await service.index_papers([{**paper(), "raw_text": None}])
+    assert [d["chunk_text"] for d in cluster.docs.values()] == ["T\n\nAbstract: A"]
+
+    await service.index_papers([paper()])
+    assert "w0" in cluster.docs["2401.00001:0"]["chunk_text"]

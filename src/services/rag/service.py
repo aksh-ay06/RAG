@@ -6,9 +6,11 @@ their response format (one JSON response vs. server-sent events).
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass
 from typing import AsyncIterator, Dict, List, Optional, Tuple
 
+from src.auth import ANONYMOUS, Principal
 from src.exceptions import OllamaException
 from src.schemas.api.ask import AskRequest, AskResponse
 from src.services.cache.client import CacheClient
@@ -17,11 +19,41 @@ from src.services.langfuse.tracer import RAGTracer
 from src.services.ollama.client import OllamaClient
 from src.services.ollama.prompts import get_prompt_builder
 from src.services.opensearch.client import OpenSearchClient
+from src.services.reranker.client import Reranker
 from src.utils.arxiv_ids import pdf_url
 
 logger = logging.getLogger(__name__)
 
-NO_RESULTS_ANSWER = "I couldn't find any relevant information in the papers to answer your question."
+# The same words whether nothing exists or the caller may not read it: saying "you do not
+# have access" would confirm that a restricted paper on the topic exists.
+NO_RESULTS_ANSWER = "I couldn't find an answer to this in the papers available to you."
+
+NO_MATCH = "no_match"
+LOW_RELEVANCE = "low_relevance"
+MODEL_DECLINED = "model_declined"
+
+
+UNSUPPORTED_CITATION = "unsupported_citation"
+
+# Small models also write it with a space, or explain first and end with it.
+_DECLINED = re.compile(r"\bNO[_ ]ANSWER\b")
+_CITATION = re.compile(r"arXiv:\s*((?:[a-z\-]+(?:\.[A-Z]{2})?/)?\d[\d.]*\d)", re.IGNORECASE)
+
+
+def model_declined(answer: str) -> bool:
+    return bool(_DECLINED.search(answer))
+
+
+def refusal_reason(answer: str, prompt: str) -> Optional[str]:
+    """Why this answer must not be shown, or None if it may be.
+
+    A cited ID that appears nowhere in the prompt was made up, so what it supports was too.
+    """
+    if model_declined(answer):
+        return MODEL_DECLINED
+    if any(cited not in prompt for cited in _CITATION.findall(answer)):
+        return UNSUPPORTED_CITATION
+    return None
 
 
 @dataclass
@@ -29,6 +61,7 @@ class Retrieval:
     chunks: List[Dict[str, str]]
     sources: List[str]
     search_mode: str  # the mode actually used: "hybrid", or "bm25" if embeddings were unavailable
+    no_answer_reason: Optional[str] = None  # set when chunks is empty
 
 
 class RAGService:
@@ -39,12 +72,16 @@ class RAGService:
         llm: OllamaClient,
         cache: Optional[CacheClient],
         tracer: RAGTracer,
+        reranker: Optional[Reranker] = None,
+        principal: Principal = ANONYMOUS,
     ):
         self.opensearch = opensearch
         self.embeddings = embeddings
         self.llm = llm
         self.cache = cache
         self.tracer = tracer
+        self.reranker = reranker
+        self.principal = principal
 
     async def load_context(self, request: AskRequest, session_id: str, has_session: bool) -> Tuple[List[dict], Optional[AskResponse]]:
         """Session history for session requests, or a cached answer for stateless ones.
@@ -55,36 +92,49 @@ class RAGService:
             return [], None
         try:
             if has_session:
-                return await self.cache.get_session_history(session_id), None
-            return [], await self.cache.find_cached_response(request)
+                return await self.cache.get_session_history(session_id, self.principal.session_owner), None
+            return [], await self.cache.find_cached_response(request, self.principal.readable_groups)
         except Exception as e:
             # CacheClient already fails open; this guards the request against any
             # other cache implementation or bug. The cache is never worth a failure.
             logger.warning(f"Cache unavailable while loading context, continuing without it: {e}")
             return [], None
 
-    async def retrieve(self, request: AskRequest, trace=None) -> Retrieval:
-        """Find the chunks to answer from.
+    async def retrieve(self, request: AskRequest, trace=None, history: Optional[List[dict]] = None) -> Retrieval:
+        """Find the chunks to answer from, among papers the caller may read.
+
+        With a reranker, returns no chunks when even the best one is not relevant enough
+        to answer from. A follow-up such as "what are its limits?" means nothing alone, so
+        it is searched together with the previous question and judged both ways.
 
         Hybrid search degrades to BM25 when embeddings are unavailable.
         :raises SearchUnavailableError: if OpenSearch cannot answer
         """
-        query_embedding = await self._embed_query(request, trace)
+        previous = next((m["content"] for m in reversed(history or []) if m["role"] == "user"), None)
+        search_query = f"{previous} {request.query}" if previous else request.query
+        query_embedding = await self._embed_query(request, search_query, trace)
 
         with self.tracer.trace_search(trace, request.query, request.top_k) as search_span:
             # The OpenSearch client is synchronous; run it off the event loop so a
             # slow cluster does not stall every other request on this worker.
             results = await asyncio.to_thread(
                 self.opensearch.search_unified,
-                query=request.query,
+                query=search_query,
                 query_embedding=query_embedding,
-                size=request.top_k,
+                size=max(request.top_k, self.reranker.candidates) if self.reranker else request.top_k,
                 from_=0,
                 categories=request.categories,
                 use_hybrid=query_embedding is not None,
                 min_score=0.0,
+                groups=self.principal.readable_groups,
             )
             hits = results.get("hits", [])
+            reason = None if hits else NO_MATCH
+            if self.reranker and hits:
+                hits = await self.reranker.rerank(list(dict.fromkeys([request.query, search_query])), hits)
+                if hits[0]["relevance"] < self.reranker.min_relevance:
+                    hits, reason = [], LOW_RELEVANCE
+            hits = hits[: request.top_k]
             chunks = [{"arxiv_id": hit.get("arxiv_id", ""), "chunk_text": hit.get("chunk_text", hit.get("abstract", ""))} for hit in hits]
             arxiv_ids = [chunk["arxiv_id"] for chunk in chunks if chunk["arxiv_id"]]
             self.tracer.end_search(search_span, chunks, arxiv_ids, results.get("total", 0))
@@ -93,14 +143,15 @@ class RAGService:
             chunks=chunks,
             sources=list(dict.fromkeys(pdf_url(arxiv_id) for arxiv_id in arxiv_ids)),  # dedupe, keep rank order
             search_mode="hybrid" if query_embedding is not None else "bm25",
+            no_answer_reason=reason,
         )
 
-    async def _embed_query(self, request: AskRequest, trace) -> Optional[List[float]]:
+    async def _embed_query(self, request: AskRequest, search_query: str, trace) -> Optional[List[float]]:
         if not (request.use_hybrid and self.embeddings):
             return None
-        with self.tracer.trace_embedding(trace, request.query) as outcome:
+        with self.tracer.trace_embedding(trace, search_query) as outcome:
             try:
-                return await self.embeddings.embed_query(request.query)
+                return await self.embeddings.embed_query(search_query)
             except Exception as e:
                 logger.warning(f"Query embedding failed, falling back to BM25: {e}")
                 outcome.fail(e)
@@ -150,11 +201,13 @@ class RAGService:
         if not self.cache:
             return
         try:
-            await self.cache.append_to_session_history(session_id, request.query, response.answer)
+            await self.cache.append_to_session_history(
+                session_id, request.query, response.answer, self.principal.session_owner
+            )
         except Exception as e:
             logger.warning(f"Could not record session history for {session_id}: {e}")
         if not has_session:
             try:
-                await self.cache.store_response(request, response)
+                await self.cache.store_response(request, response, self.principal.readable_groups)
             except Exception as e:
                 logger.warning(f"Could not cache response: {e}")
