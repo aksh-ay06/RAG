@@ -210,10 +210,10 @@ class OpenSearchClient:
         size: int = 10,
         from_: int = 0,
         categories: Optional[List[str]] = None,
-        latest: bool = True,
+        latest: bool = False,
         groups: Optional[Iterable[str]] = None,
     ) -> Dict[str, Any]:
-        """BM25 search. ``groups`` as in ``search_unified``."""
+        """BM25 search, by relevance unless ``latest``. ``groups`` as in ``search_unified``."""
         return self._search_bm25_only(
             query=query, size=size, from_=from_, categories=categories, latest=latest, groups=readable_groups(groups)
         )

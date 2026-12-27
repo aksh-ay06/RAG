@@ -422,6 +422,10 @@ async def test_stream_cached_response_served_for_stateless(base_payload):
     done = events[-1]
     assert done.get("cached") is True
     assert done.get("answer") == "Cached answer text"
+    # Saved under the new session, so a follow-up knows what it follows.
+    cache.append_to_session_history.assert_awaited_once_with(
+        done["session_id"], base_payload["query"], "Cached answer text", ""
+    )
     assert done.get("done") is True
 
 
