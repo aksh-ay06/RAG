@@ -4,13 +4,14 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from pydantic import ValidationError
 from src.auth import ANONYMOUS, Principal, authenticate, hash_api_key
 from src.config import AuthSettings
+from src.dependencies import get_cache_client, get_ollama_client
 from src.exceptions import InvalidCredentials, PaperNotFound
 from src.repositories.paper import PaperRepository
 from src.routers import hybrid_search
@@ -18,7 +19,7 @@ from src.routers.ask import stream_router
 from src.schemas.api.ask import AskRequest
 from src.schemas.arxiv.paper import PaperCreate
 from src.services import access
-from src.services.cache.client import CacheClient
+from src.services.cache.client import CORPUS_GENERATION_KEY, CacheClient
 from src.services.indexing.hybrid_indexer import HybridIndexingService
 
 from tests.factories import api_paper, sqlite_session, stored
@@ -32,6 +33,7 @@ from tests.test_ask_router_session import (
 )
 from tests.test_hybrid_pagination import EMBEDDING, make_client, sent_body
 from tests.test_index_watermark import add_paper
+from tests.test_redis_roles import SETTINGS, fake_redis
 
 ROOT = Path(__file__).resolve().parent.parent
 ALICE = Principal(user="alice", groups=frozenset({"research"}))
@@ -256,3 +258,38 @@ async def test_answers_are_cached_and_looked_up_under_the_callers_groups(api):
 
     assert api.cache.find_cached_response.call_args.args[1] == ["public", "research"]
     assert api.cache.store_response.call_args.args[2] == ["public", "research"]
+
+
+@pytest.mark.parametrize("path", ["ask", "stream"])
+async def test_answer_written_while_a_paper_is_restricted_is_not_served_from_cache(api, path):
+    redis = fake_redis()
+    cache = CacheClient(redis, SETTINGS)
+    cache.append_to_session_history = AsyncMock()  # the fake Redis has no transactions
+    ollama = make_fake_ollama()
+    api.app.dependency_overrides[get_cache_client] = lambda: cache
+    api.app.dependency_overrides[get_ollama_client] = lambda: ollama
+    restrict = [True]
+
+    def restrict_once():
+        if restrict:
+            restrict.pop()
+            redis.store[CORPUS_GENERATION_KEY] = "1"  # as set_paper_access does
+
+    async def generate(**kwargs):
+        restrict_once()
+        return {"response": "From the paper."}
+
+    async def generate_stream(**kwargs):
+        restrict_once()
+        yield {"response": "From the paper.", "done": True}
+
+    ollama.generate = generate
+    ollama.generate_stream = generate_stream
+    search = api.opensearch.search_unified
+
+    await post(api, path)
+    await post(api, path)
+    assert search.call_count == 2  # the first answer may quote the paper, so it is not reused
+
+    await post(api, path)
+    assert search.call_count == 2  # the second was written after the change, so it is

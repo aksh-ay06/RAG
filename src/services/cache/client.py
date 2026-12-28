@@ -124,8 +124,12 @@ class CacheClient:
         key_hash = hashlib.sha256(key_string.encode()).hexdigest()[:16]
         return f"exact_cache:{key_hash}"
 
-    async def _corpus_generation(self) -> Optional[int]:
+    async def corpus_generation(self) -> Optional[int]:
         """The current corpus generation, or None if the state instance cannot be read.
+
+        Read it once per request, before searching, and pass it to both the lookup and the
+        store. If the corpus or a paper's access changes while an answer is being written,
+        the answer is then stored under the old generation, where no one will find it.
 
         Without a known generation the answer cache is skipped entirely: guessing
         (e.g. 0) could serve answers built from an older corpus.
@@ -137,10 +141,11 @@ class CacheClient:
 
         return await self._guarded("generation read", read, None, state=True)
 
-    async def find_cached_response(self, request: AskRequest, groups: Optional[Iterable[str]] = None) -> Optional[AskResponse]:
-        """Cached answer for this exact request against the current corpus, if any."""
+    async def find_cached_response(
+        self, request: AskRequest, groups: Optional[Iterable[str]] = None, *, generation: Optional[int]
+    ) -> Optional[AskResponse]:
+        """Cached answer for this exact request against corpus ``generation``, if any."""
 
-        generation = await self._corpus_generation()
         if generation is None:
             return None
 
@@ -157,10 +162,16 @@ class CacheClient:
 
         return await self._guarded("cache lookup", lookup, None)
 
-    async def store_response(self, request: AskRequest, response: AskResponse, groups: Optional[Iterable[str]] = None) -> bool:
-        """Cache an answer for this exact request against the current corpus."""
+    async def store_response(
+        self,
+        request: AskRequest,
+        response: AskResponse,
+        groups: Optional[Iterable[str]] = None,
+        *,
+        generation: Optional[int],
+    ) -> bool:
+        """Cache an answer built from corpus ``generation``, as read before searching."""
 
-        generation = await self._corpus_generation()
         if generation is None:
             return False
 

@@ -16,12 +16,13 @@ Both indexing tasks (this and the daily one) run in the single-slot
 
 import asyncio
 import logging
-from typing import Callable, Dict
+from typing import Callable, Dict, List
 from uuid import UUID
 
 from src.config import get_settings
 from src.db.factory import make_database
 from src.repositories.paper import PaperRepository
+from src.services.access import access_lock, apply_current_groups
 from src.services.cache.factory import bump_corpus_generation
 from src.services.indexing.factory import make_hybrid_indexing_service
 from src.services.opensearch.client import OpenSearchClient
@@ -48,7 +49,8 @@ async def rebuild_into_new_index(
     The old index serves searches until the swap, which is a single atomic alias
     update. Afterwards each paper's watermark is the version written to the new
     index, so papers that changed during the rebuild (or failed) become pending
-    and the next daily run brings them up to date.
+    and the next daily run brings them up to date. Access changes do not wait for
+    that: they are applied to the new index before it starts serving.
 
     :raises RuntimeError: if too many papers fail; the new index is deleted and
         the old one keeps serving
@@ -58,6 +60,7 @@ async def rebuild_into_new_index(
     new_index = opensearch_client.create_physical_index()
     target = opensearch_client.for_index(new_index)
     indexed: Dict[UUID, int] = {}
+    written_groups: Dict[UUID, List[str]] = {}  # failed papers too: some of their chunks may be in
     failed = []
 
     try:
@@ -67,6 +70,7 @@ async def rebuild_into_new_index(
                 for start in range(0, len(batch), papers_per_batch):
                     papers = batch[start : start + papers_per_batch]
                     versions = {paper.id: paper.version for paper in papers}  # being written to the new index
+                    written_groups.update({paper.id: paper.allowed_groups for paper in papers})
                     results = await service.index_papers([_paper_to_index_doc(paper) for paper in papers])
                     for paper in papers:
                         if results[paper.arxiv_id]["errors"]:
@@ -84,6 +88,9 @@ async def rebuild_into_new_index(
                 f"keeping the current index. First failures: {failed[:10]}"
             )
         target.refresh_index()
+        with access_lock(session):  # no access change may fall between the check and the swap
+            apply_current_groups(session, target, written_groups)
+            opensearch_client.point_alias_at(new_index)
     except BaseException:
         try:
             opensearch_client.delete_physical_index(new_index)
@@ -91,7 +98,6 @@ async def rebuild_into_new_index(
             logger.warning(f"Could not delete abandoned index {new_index}: {cleanup_error}")
         raise
 
-    opensearch_client.point_alias_at(new_index)
     repo.replace_index_watermarks(indexed)
     session.commit()
     return {"new_index": new_index, "papers_indexed": len(indexed), "failed_arxiv_ids": failed}

@@ -33,11 +33,12 @@ async def test_answers_go_to_cache_instance_and_generation_to_state_instance():
     cache, state = fake_redis(), fake_redis({CORPUS_GENERATION_KEY: "7"})
     client = CacheClient(cache, SETTINGS, state_client=state)
 
-    await client.store_response(REQUEST, RESPONSE)
+    generation = await client.corpus_generation()
+    await client.store_response(REQUEST, RESPONSE, generation=generation)
 
     assert list(cache.store) == [CacheClient._generate_cache_key(REQUEST, 7)]
     assert list(state.store) == [CORPUS_GENERATION_KEY]
-    assert (await client.find_cached_response(REQUEST)).answer == "a"
+    assert (await client.find_cached_response(REQUEST, generation=generation)).answer == "a"
 
 
 async def test_session_history_reads_from_state_instance():
@@ -52,7 +53,7 @@ async def test_cache_outage_does_not_disable_sessions():
     cache, state = fake_redis(down=True), fake_redis({CORPUS_GENERATION_KEY: "1", "session:s:history": "[]"})
     client = CacheClient(cache, SETTINGS, state_client=state)
 
-    assert await client.find_cached_response(REQUEST) is None  # cache breaker opens
+    assert await client.find_cached_response(REQUEST, generation=await client.corpus_generation()) is None  # cache breaker opens
     assert client.breaker.is_open and not client.state_breaker.is_open
     assert await client.get_session_history("s") == []
     state.get.assert_awaited()
@@ -63,8 +64,10 @@ async def test_unreadable_generation_skips_cache_instead_of_guessing():
     cache, state = fake_redis({CacheClient._generate_cache_key(REQUEST, 0): RESPONSE.model_dump_json()}), fake_redis(down=True)
     client = CacheClient(cache, SETTINGS, state_client=state)
 
-    assert await client.find_cached_response(REQUEST) is None
-    assert await client.store_response(REQUEST, RESPONSE) is False
+    generation = await client.corpus_generation()
+    assert generation is None
+    assert await client.find_cached_response(REQUEST, generation=generation) is None
+    assert await client.store_response(REQUEST, RESPONSE, generation=generation) is False
     cache.get.assert_not_awaited()
 
 

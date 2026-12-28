@@ -84,7 +84,16 @@ def make_client() -> OpenSearchClient:
         )
     )
     client = OpenSearchClient(host="http://opensearch.invalid:9200", settings=settings)
-    client.client = SimpleNamespace(indices=FakeIndices())
+    fake = FakeIndices()
+
+    def update_by_query(index, body, refresh):
+        docs = fake.docs[fake.resolve(index)]
+        matching = [key for key, doc in docs.items() if doc["arxiv_id"] == body["query"]["term"]["arxiv_id"]]
+        for key in matching:
+            docs[key] = {**docs[key], "allowed_groups": body["script"]["params"]["groups"]}
+        return {"updated": len(matching)}
+
+    client.client = SimpleNamespace(indices=fake, update_by_query=update_by_query)
     return client
 
 
@@ -256,3 +265,44 @@ async def test_failures_within_tolerance_swap_and_leave_failed_papers_pending(se
 
     assert client.physical_indices() == [result["new_index"]]
     assert {p.arxiv_id for p in PaperRepository(session).get_papers_pending_index()} == {"p0"}
+
+
+async def test_paper_restricted_during_rebuild_is_restricted_when_the_new_index_goes_live(session):
+    client = make_client()
+    client._create_hybrid_index()
+    for arxiv_id in ("a", "b"):
+        add_paper(session, arxiv_id)
+    groups_at_swap = {}
+    swap = client.point_alias_at
+
+    def record_then_swap(new_index):
+        groups_at_swap.update({key: doc["allowed_groups"] for key, doc in indices(client).docs[new_index].items()})
+        swap(new_index)
+
+    client.point_alias_at = record_then_swap
+
+    def restrict_a_once_written(doc):
+        if doc["arxiv_id"] == "b":
+            stored(session)["a"].allowed_groups = ["legal"]
+            session.commit()
+
+    await rebuild_into_new_index(session, client, lambda target: RecordingIndexer(target, client, on_index=restrict_a_once_written))
+
+    assert groups_at_swap == {"a": ["legal"], "b": ["public"]}
+
+
+async def test_failed_access_correction_keeps_the_old_index(session):
+    """Going live anyway would make the restricted paper readable again."""
+    client = make_client()
+    client._create_hybrid_index()
+    add_paper(session, "a")
+    client.client.update_by_query = lambda **kwargs: {"failures": ["conflict"]}
+
+    def restrict(doc):
+        stored(session)["a"].allowed_groups = ["legal"]
+        session.commit()
+
+    with pytest.raises(RuntimeError, match="only partly applied"):
+        await rebuild_into_new_index(session, client, lambda target: RecordingIndexer(target, client, on_index=restrict))
+
+    assert list(indices(client).docs) == [f"{ALIAS}-v1"]

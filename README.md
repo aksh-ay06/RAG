@@ -2,7 +2,7 @@
 
 Question answering over arXiv cs.AI papers. A daily pipeline ingests new papers and their PDFs, and a FastAPI service answers questions about them using hybrid search and a local LLM, including follow-up questions. It doesn't need an OpenAI key.
 
-Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 329 tests.
+Python 3.12, FastAPI, OpenSearch, PostgreSQL, Airflow, Ollama, Redis, Docling, Langfuse and Docker Compose. 334 tests.
 
 ## Why
 
@@ -93,7 +93,7 @@ The queue is per API worker. The image runs one worker; set `WEB_CONCURRENCY` fo
 GitHub runs the tests on every pull request and on every push to `main`.
 
 ```bash
-uv run pytest          # 329 tests, no running services needed
+uv run pytest          # 334 tests, no running services needed
 ```
 
 External systems are replaced with fakes: SQLite for Postgres, in-memory versions of OpenSearch's bulk and alias APIs, and `httpx.MockTransport` for arXiv and Ollama. The tests include fault injection (search or LLM down, Redis failing, a cut-off LLM stream, a hung dependency), data checks (repeat indexing, a paper edited during a rebuild, a timestamp collision, migrations on old schemas) and unit tests.

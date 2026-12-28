@@ -91,6 +91,7 @@ class RAGService:
         self.tracer = tracer
         self.reranker = reranker
         self.principal = principal
+        self._generation: Optional[int] = None  # of the corpus, when this request started
 
     async def load_context(self, request: AskRequest, session_id: str, has_session: bool) -> Tuple[List[dict], Optional[AskResponse]]:
         """Session history for session requests, or a cached answer for stateless ones.
@@ -102,7 +103,10 @@ class RAGService:
         try:
             if has_session:
                 return await self.cache.get_session_history(session_id, self.principal.session_owner), None
-            cached = await self.cache.find_cached_response(request, self.principal.readable_groups)
+            self._generation = await self.cache.corpus_generation()
+            cached = await self.cache.find_cached_response(
+                request, self.principal.readable_groups, generation=self._generation
+            )
         except Exception as e:
             # CacheClient already fails open; this guards the request against any
             # other cache implementation or bug. The cache is never worth a failure.
@@ -230,7 +234,9 @@ class RAGService:
         await self._record_turn(request, response, session_id)
         if not has_session:
             try:
-                await self.cache.store_response(request, response, self.principal.readable_groups)
+                await self.cache.store_response(
+                    request, response, self.principal.readable_groups, generation=self._generation
+                )
             except Exception as e:
                 logger.warning(f"Could not cache response: {e}")
 
