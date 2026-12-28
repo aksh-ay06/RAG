@@ -92,7 +92,6 @@ The queue is per API worker. The image runs one worker; set `WEB_CONCURRENCY` fo
 
 GitHub runs the tests on every pull request and on every push to `main`.
 
-
 ```bash
 uv run pytest          # 329 tests, no running services needed
 ```
@@ -101,19 +100,22 @@ External systems are replaced with fakes: SQLite for Postgres, in-memory version
 
 ## Performance
 
-| Metric | Value |
-|---|---|
-| Query embedding | ~370 ms (Jina API round trip) |
-| Hybrid search | ~72 ms |
-| Cached response | ~390 ms, 145× faster than a full LLM call |
-| LLM generation (Llama 3.2 1B, Ollama on CPU) | ~51 s |
-| PDF parsing (Docling on GPU) | 7–35 s per paper |
+Median times on a 4-core laptop CPU (i7-8565U) without a GPU, with local embeddings and the 10,000-paper index from the evaluation below:
 
-Retrieval and embedding take under 500 ms together. Generation is slow because Ollama runs on the CPU inside Docker, and GPU passthrough would help the most.
+| Step | Time |
+|---|---|
+| Embedding the question | 30 ms |
+| Hybrid search | 192 ms |
+| Rescoring the top 5 | 378 ms |
+| Writing the answer, from abstracts (Llama 3.2 1B) | 25 s, range 16 to 66 s (16 answers) |
+
+With passages from full papers, three first-time answers in the [notebooks](notebooks/README.md) took 74, 89 and 116 seconds. A repeated question came back from the cache in 43 ms, measured with an in-memory stand-in for Redis.
+
+Nearly all the time goes to the LLM, so a GPU for Ollama would help the most.
 
 ## Evaluation
 
-Measured on 10,000 computer-science papers (title and abstract) from [LitSearch](https://huggingface.co/datasets/princeton-nlp/LitSearch), with bge-small embeddings, on a 4-core laptop CPU (i7-8565U) without a GPU. Steps to reproduce are in [`evals/`](evals/README.md).
+Measured on 10,000 computer-science papers (title and abstract) from [LitSearch](https://huggingface.co/datasets/princeton-nlp/LitSearch), with bge-small embeddings, on the same laptop. Steps to reproduce are in [`evals/`](evals/README.md).
 
 **Retrieval**, 402 questions labelled with the papers that answer them:
 
@@ -132,13 +134,15 @@ In the top 3, hybrid search finds more than BM25 (95% interval +1.1 to +8.0 poin
 
 | Question | Refused by the relevance check |
 |---|---|
-| Off-topic (should refuse) | 100.0% |
-| Answerable (should not refuse) | 4.5% |
-| Same field, but the right paper was removed (should refuse) | 16.0% |
+| Off-topic (should refuse) | 10 of 10 |
+| Answerable (should not refuse) | 9 of 201 (4.5%) |
+| Same field, but the right paper was removed (should refuse) | 12 of 75 (16.0%) |
 
 The last row is the weak spot. Those are real questions whose papers were removed from the index, so close matches remain, and neither this check nor a 1B model separates "close" from "answers it". In a sample of 10 of them, the full pipeline refused 3, the model said in its own words that it found nothing in 2, and it gave a wrong answer in 5. The 1B model also errs the other way: shown the right paper for 7 answerable questions, it declined 4.
 
-**Indexing**: 10,000 papers in 24 minutes (6.9 per second), nearly all of it computing embeddings on the CPU. That was titles and abstracts. For full papers, estimated from four real ones: about 8 hours to download 10,000 and 16 hours to embed them on the CPU.
+**Indexing**: 10,000 papers in 24 minutes (6.9 per second), nearly all of it computing embeddings on the CPU. That was titles and abstracts. For full papers, at about 23 chunks each: about 8 hours to download 10,000 at arXiv's rate limit, and 14 to 28 hours to embed them on the CPU.
+
+**Full papers**, a smaller check on 1,000 papers (23,056 chunks) with the same 402 questions: hybrid search with rescoring found 73.6% of the labelled papers in the top 1, 85.2% in the top 3 and 91.4% in the top 10. Do not compare these with the figures above: the index was ten times smaller, which makes the right paper easier to find. Leaving reference lists out of the index made no measurable difference (85.0% in the top 3), so they stay in. The script for this check is not in the repository.
 
 ## Quick start
 
@@ -147,7 +151,7 @@ You need Docker and a free [Jina AI](https://jina.ai/) API key, or set `EMBEDDIN
 ```bash
 git clone https://github.com/aksh-ay06/RAG.git && cd RAG
 cp .env.example .env              # set JINA_API_KEY and the two Langfuse secrets
-docker compose up --build -d      # migrations run first, then 12 services start
+docker compose up --build -d      # runs the migrations and starts 11 services
 docker exec rag-ollama ollama pull llama3.2:1b
 uv run python gradio_launcher.py  # chat UI at http://localhost:7861
 ```
@@ -172,7 +176,7 @@ To rebuild the index from Postgres, trigger `arxiv_reindex_all` in Airflow (add 
 src/
   routers/        /ask, /stream, /hybrid-search, /health
   services/       rag (pipeline), opensearch, cache, arxiv, pdf_parser,
-                  indexing, embeddings, ollama, langfuse
+                  indexing, embeddings, reranker, ollama, langfuse
   repositories/   paper persistence (caller owns transactions)
   models/, schemas/, config.py
 airflow/dags/     daily ingestion, hourly PDF backlog, manual index rebuild
@@ -185,7 +189,7 @@ notebooks/        seven walkthroughs, from checking the setup to follow-up quest
 ## Next steps
 
 - A larger LLM, and a check that the cited passage supports each claim. The 1B model is the main source of wrong answers.
-- The same evaluation on full-text chunks; the current one covers titles and abstracts.
+- The full evaluation on 10,000 full papers; so far only 1,000 have been tested.
 - HyDE query expansion for better recall on technical text.
-- GPU inference for Ollama, which should bring generation from ~51 s to about 2 s.
+- GPU inference for Ollama, since generation takes most of the response time.
 - Single sign-on instead of API keys.
