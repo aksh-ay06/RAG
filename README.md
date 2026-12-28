@@ -109,7 +109,7 @@ Median times on a 4-core laptop CPU (i7-8565U) without a GPU, with local embeddi
 | Rescoring the top 5 | 378 ms |
 | Writing the answer, from abstracts (Llama 3.2 1B) | 25 s, range 16 to 66 s (16 answers) |
 
-With passages from full papers, three first-time answers in the [notebooks](notebooks/README.md) took 74, 89 and 116 seconds. A repeated question came back from the cache in 43 ms, measured with an in-memory stand-in for Redis.
+With passages from full papers, three first-time answers in the [notebooks](notebooks/README.md) took 70, 95 and 167 seconds. A repeated question came back from the Redis cache in 37 ms (median of 50).
 
 Nearly all the time goes to the LLM, so a GPU for Ollama would help the most.
 
