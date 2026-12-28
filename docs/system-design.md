@@ -1,6 +1,6 @@
 # System design: arXiv RAG
 
-This document describes how the system works today, why it is built this way, where it breaks, and what would have to change for it to grow. It matches the code as of commit `3dbed41` (December 2026). Anything not built yet is marked **Proposed**.
+This document describes how the system works today, why it is built this way, where it breaks, and what would have to change for it to grow. It matches the code as of December 2026. Anything not built yet is marked **Proposed**.
 
 Setup and commands are in the [README](../README.md). The evaluation method is in [evals/README.md](../evals/README.md).
 
@@ -192,12 +192,13 @@ Nothing is deleted until the new chunks are written, so a failure leaves the pre
 |---|---|
 | Crash after writing, before marking | The paper is written again with the same IDs |
 | Paper edited while being indexed | It stays pending and the next pass writes the new version |
+| Paper restricted while being indexed | Its groups are corrected right after its batch is written |
 | Embeddings unavailable | Papers stay pending and the old chunks keep serving |
 | Every paper fails | The task fails visibly instead of reporting success |
 
 ### Rebuilding the index
 
-A change to the mapping or the embedding size needs a new index. The rebuild fills one beside the live index, then switches the alias in a single step. If more than 1% of papers fail, the new index is deleted and the old one stays. A second one-slot pool allows one index writer at a time.
+A change to the mapping or the embedding size needs a new index. The rebuild fills one beside the live index, then switches the alias in a single step. Just before the switch, papers whose groups changed during the rebuild are corrected in the new index. If more than 1% of papers fail, the new index is deleted and the old one stays. A second one-slot pool allows one index writer at a time.
 
 The API must embed questions with the same model that built the live index. A model change therefore needs the API setting and the alias switched together. Nothing checks this today, and two models with the same vector size would mix without an error.
 
@@ -258,7 +259,7 @@ The citation check only proves the paper was in the prompt. It does not prove th
 
 **Streaming.** `/stream` sends the same answer as server-sent events. Search finishes before the response starts, so an outage there is still a proper `503`. The opening characters are held back until they cannot be the start of a refusal. If the model declines later, the final event replaces the text already shown.
 
-**Caching.** Only questions without a session are cached. The key covers the question, model, search options, caller's groups and corpus generation. Raising the generation makes all earlier answers unreachable, with nothing to delete.
+**Caching.** Only questions without a session are cached. The key covers the question, model, search options, caller's groups and corpus generation. Raising the generation makes all earlier answers unreachable, with nothing to delete. The generation is read once, before searching, and the answer is saved under that value. If anything changes while the answer is being written, it lands under the old generation, where no one will find it.
 
 ### API
 
@@ -282,6 +283,8 @@ The citation check only proves the paper was in the prompt. It does not prove th
 Callers send an API key, and only its SHA-256 hash is stored in the configuration. A key maps to a user and groups. No key means public papers only. A wrong key is rejected, so a typo cannot look like "nothing found".
 
 The group filter runs inside both halves of the search. Filtering only the keyword half leaked 33 of 4,000 results in testing. Lucene applies the filter while it searches the vectors, so restricted users still get full result lists.
+
+**Changing access** updates PostgreSQL, then the live chunks, then the corpus generation. A PostgreSQL lock keeps this apart from the moments when indexing corrects groups or a rebuild switches the alias, so a change is never lost between the two.
 
 Defaults fail closed: code that forgets to pass groups searches public papers, and a chunk without groups is readable by no one.
 
@@ -344,7 +347,7 @@ Measured on 10,000 papers (titles and abstracts) and 402 labelled questions:
 - **Off-topic questions:** 10 of 10 refused, and 9 of 201 answerable ones wrongly refused.
 - **Near misses are the weak spot.** When the right paper was missing but similar ones remained, the relevance check refused only 12 of 75. In a sample of 10, the full system gave a wrong answer to 5.
 
-The 329 automated tests use in-memory stand-ins, so they check logic and failure handling without real services. They do not prove that OpenSearch, Redis or Ollama behave the same way.
+The 334 automated tests use in-memory stand-ins, so they check logic and failure handling without real services. They do not prove that OpenSearch, Redis or Ollama behave the same way.
 
 ## 10. Operations
 
@@ -371,34 +374,23 @@ The 329 automated tests use in-memory stand-ins, so they check logic and failure
 
 ## 12. Known problems
 
-These were found while writing this document. None has been fixed. Problems 1, 2 and 4 were reproduced by running the project's own classes with in-memory stand-ins, and the rest come from reading the code.
+These were found while writing this document and have not been fixed. Problem 2 was reproduced by running the project's own chunker, and the rest come from reading the code.
 
-### 1. A restricted paper can come back through the cache
-
-`store_response` reads the corpus generation when it saves the answer, not when the search ran. If a paper is restricted while an answer from it is being written (25 seconds or more), that answer is saved under the new generation. Anyone with the same groups as the original caller who asks the same question can then get it for up to 6 hours.
-
-**Fix (Proposed):** read the generation before searching, pass it through, and save under that value. The answer then becomes unreachable, as intended. The same fix stops outdated answers after normal indexing.
-
-### 2. A full rebuild can undo a restriction
-
-If a paper is restricted after a `recreate_index` rebuild has copied it, the live index is updated but the new one still holds the old groups. After the switch, the paper is readable again until the next indexing run. That is up to an hour with the backlog job on, and possibly until the next weekday run without it.
-
-**Fix (Proposed):** before switching the alias, copy the current groups from PostgreSQL to every paper whose version changed during the rebuild. Block access changes for the moment of the switch, and index the remaining pending papers straight afterwards.
-
-### 3. Old conversations keep restricted text
+### 1. Old conversations keep restricted text
 
 Losing a group ends a user's conversations, but restricting a paper does not. Earlier answers that quote it stay in the session, and in later prompts, for up to 24 hours after the last turn.
 
 **Fix (Proposed):** store the paper IDs behind each turn, and drop turns whose papers the caller can no longer read.
 
-### 4. Repeated section titles lose text
+### 2. Repeated section titles lose text
 
 The chunker keys sections by title. If a paper has two sections with the same title, only the last one is indexed, and nothing reports the loss.
 
 **Fix (Proposed):** keep sections as a list instead of a dictionary, then re-index.
 
-### 5. Smaller gaps
+### 3. Smaller gaps
 
+- **A brief gap during indexing:** if a paper is restricted while its batch is being written, its old groups can be searchable for a moment, until the correction that follows the write.
 - **Unrecorded refusals:** when search finds nothing relevant, the turn is not added to the session, so the next question loses that context.
 - **Unused service:** Compose runs ClickHouse, which Langfuse 2 does not use. Removing it frees memory.
 
@@ -418,16 +410,15 @@ The API keeps no user data in memory between requests, so adding copies is simpl
 
 ### Suggested order of work
 
-1. Fix the cache race (section 12.1). It is small, and it is a privacy fault.
-2. Fix the rebuild race (section 12.2).
-3. Keep sections with repeated titles (section 12.4), then re-index.
-4. Add PostgreSQL backups and an alert when a pipeline fails.
-5. Use a larger model, then repeat the refusal and wrong-answer tests.
-6. Run the full evaluation on 10,000 full papers.
+1. Drop conversation turns that quote papers the caller can no longer read (section 12.1).
+2. Keep sections with repeated titles (section 12.2), then re-index.
+3. Add PostgreSQL backups and an alert when a pipeline fails.
+4. Use a larger model, then repeat the refusal and wrong-answer tests.
+5. Run the full evaluation on 10,000 full papers.
 
 ## 14. Open questions
 
 - Is sending text to Jina acceptable once restricted papers are real? If not, local embeddings should be the default.
-- How quickly must a restriction take effect? "At once" means the first three problems in section 12 block a release.
+- How quickly must a restriction take effect? "At once" means the conversation problem (section 12.1) blocks a release.
 - How long may an answer take? This decides whether a GPU is required.
 - Is a wrong answer worse than a refusal? A stricter threshold (-0.81) refused 24% of near misses instead of 16%, but wrongly refused 7% of answerable questions instead of 4.5%.

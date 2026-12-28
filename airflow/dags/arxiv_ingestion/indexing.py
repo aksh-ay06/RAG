@@ -5,6 +5,7 @@ from typing import Callable, Optional
 from src.config import get_settings
 from src.db.factory import make_database
 from src.repositories.paper import PaperRepository
+from src.services.access import access_lock, apply_current_groups
 from src.services.cache.factory import bump_corpus_generation
 from src.services.indexing.factory import make_hybrid_indexing_service
 from src.services.opensearch.factory import make_opensearch_client_fresh
@@ -40,6 +41,7 @@ def _empty_stats() -> dict:
         "total_embeddings_generated": 0,
         "total_stale_chunks_deleted": 0,
         "total_errors": 0,
+        "access_corrected": 0,
         "failed_arxiv_ids": [],
     }
 
@@ -66,7 +68,10 @@ async def index_pending_papers(session, indexing_service, limit: int = LOAD_BATC
         for start in range(0, len(papers), papers_per_batch):
             batch = papers[start : start + papers_per_batch]
             versions = {paper.id: paper.version for paper in batch}  # the versions we are about to index
+            written_groups = {paper.id: paper.allowed_groups for paper in batch}
             results = await indexing_service.index_papers([_paper_to_index_doc(paper) for paper in batch])
+            with access_lock(session):  # before mark_indexed, which leaves uncommitted changes
+                stats["access_corrected"] += apply_current_groups(session, indexing_service.opensearch_client, written_groups)
 
             for paper in batch:
                 result = results[paper.arxiv_id]
@@ -143,7 +148,7 @@ def index_papers_hybrid(**context):
         f"{len(stats['failed_arxiv_ids'])} failed"
     )
 
-    if stats["papers_marked_indexed"]:
+    if stats["papers_marked_indexed"] or stats["access_corrected"]:
         # The searchable corpus changed: stop serving cached answers built from the
         # previous version of it.
         bump_corpus_generation(get_settings())

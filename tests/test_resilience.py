@@ -250,14 +250,13 @@ def cache_with_failing_redis(clock: Clock) -> tuple[CacheClient, AsyncMock]:
 async def test_redis_failure_fails_open_and_opens_breaker():
     clock = Clock()
     cache, redis = cache_with_failing_redis(clock)
-    request = AskRequest(query="q")
 
-    assert await cache.find_cached_response(request) is None
+    assert await cache.corpus_generation() is None
     assert await cache.get_session_history("s") == []
     assert redis.get.await_count == 1  # second call skipped: breaker open
 
     clock.now += 31
-    await cache.find_cached_response(request)
+    await cache.corpus_generation()
     assert redis.get.await_count == 2  # retried after cooldown
 
 
@@ -287,12 +286,12 @@ async def test_answers_cached_before_reindex_are_not_served_after():
     request = AskRequest(query="q")
     response = AskResponse(query="q", answer="old", sources=[], chunks_used=0, search_mode="bm25")
 
-    await cache.store_response(request, response)
-    assert (await cache.find_cached_response(request)).answer == "old"
+    await cache.store_response(request, response, generation=await cache.corpus_generation())
+    assert (await cache.find_cached_response(request, generation=await cache.corpus_generation())).answer == "old"
 
     store["rag:corpus_generation"] = "1"  # indexing bumped the generation
 
-    assert await cache.find_cached_response(request) is None
+    assert await cache.find_cached_response(request, generation=await cache.corpus_generation()) is None
 
 
 # ---------------------------------------------------------------------------

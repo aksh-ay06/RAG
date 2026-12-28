@@ -207,3 +207,25 @@ async def test_index_is_refreshed_and_client_closed_even_on_crash(session):
 
     service.refresh_index.assert_called_once()
     service.embeddings_client.close.assert_awaited_once()
+
+
+async def test_paper_restricted_while_being_indexed_is_corrected_at_once(session):
+    """The run read the old groups before the change, then wrote them over it."""
+    add_paper(session, "p1")
+    add_paper(session, "p2")
+    service = fake_indexing_service()
+    write = service.index_papers
+
+    async def write_after_restriction(docs):
+        paper = PaperRepository(session).get_by_arxiv_id("p1")
+        paper.allowed_groups = ["legal"]
+        session.commit()
+        return await write(docs)
+
+    service.index_papers = write_after_restriction
+
+    stats = await index_pending_papers(session, service)
+
+    service.opensearch_client.set_paper_groups.assert_called_once_with("p1", ["legal"])
+    assert stats["access_corrected"] == 1
+    assert pending_ids(session) == {"p1"}
