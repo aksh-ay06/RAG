@@ -56,7 +56,7 @@ services:
       - rag-network
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: rag-redis
     ports:
       - "127.0.0.1:6379:6379"
@@ -80,7 +80,7 @@ services:
   # noeviction a full instance rejects writes instead of silently dropping data.
   # Keys expire by TTL, which bounds memory.
   redis-state:
-    image: redis:7-alpine
+    image: redis:8-alpine
     container_name: rag-redis-state
     volumes:
       - redis_state_data:/data
